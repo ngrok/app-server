@@ -1,5 +1,11 @@
 # @ngrok/app-server
 
+## 0.5.5
+
+### Patch Changes
+
+- [#94](https://github.com/ngrok/app-server/pull/94) [`7f1898f`](https://github.com/ngrok/app-server/commit/7f1898fee2c4b789971ac0bb865228eae8600d09) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Update `@vercel/nft` from 1.11.12 to 1.11.18.
+
 ## 0.5.4
 
 ### Patch Changes
