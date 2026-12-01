@@ -70,12 +70,14 @@ describe("devUrlLines", () => {
 			"  ➜  Network: http://192.168.4.33:3000/  en0",
 			"  ➜  Network: http://10.112.0.2:3000/    utun5",
 		];
+
 		expect(lines(undefined)).toStrictEqual(expected);
 		expect(lines("0.0.0.0")).toStrictEqual(expected);
 	});
 
 	it("prints the local URL for a wildcard host with no IPv4 interface", () => {
 		const ipv6Only = { lo0: [{ ...ipv4("::1"), family: "IPv6" as const, scopeid: 0 }] };
+
 		expect(lines("::", { on: ipv6Only })).toStrictEqual(["  ➜  Local:   http://localhost:3000/"]);
 	});
 

@@ -484,9 +484,11 @@ describe("a log hook that throws", () => {
 
 		expect(response.status).toBe(200);
 		await expect(response.text()).resolves.toBe("ok");
+
 		const attributes = {
 			"log.error": "the attributes hook of the log option threw: no referer",
 		};
+
 		expect(lines).toStrictEqual([
 			{ level: "info", message: "loading", attributes },
 			{ level: "info", message: "request", attributes },

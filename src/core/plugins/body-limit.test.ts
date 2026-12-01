@@ -150,6 +150,7 @@ describe("bodyLimit", () => {
 		for (const maxBytes of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
 			expect(() => bodyLimit({ maxBytes })).toThrow("bodyLimit needs a maxBytes");
 		}
+
 		expect(() => bodyLimit({ maxBytes: 0 })).not.toThrow();
 	});
 });

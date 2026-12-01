@@ -223,8 +223,10 @@ describe("eventStream", () => {
 		const response = start(produce);
 
 		await expect(readAll(response)).resolves.toBe("");
+
 		// Why a turn of the event loop: `produce` starts in a microtask.
 		await nextTurn();
+
 		expect(produce).not.toHaveBeenCalled();
 	});
 
@@ -278,6 +280,7 @@ describe("eventStream", () => {
 		const data = "x".repeat(32 * 1024);
 
 		await expect(send({ data })).resolves.toBeUndefined();
+
 		const full = send({ data });
 		const before = await Promise.race([
 			full.then(() => "resolved"),
@@ -287,6 +290,7 @@ describe("eventStream", () => {
 
 		await expect(full).resolves.toBeUndefined();
 		expect(before).toBe("waiting");
+
 		await reader.cancel();
 	});
 
@@ -299,6 +303,7 @@ describe("eventStream", () => {
 
 		expect(signal.aborted).toBe(true);
 		expect(String(signal.reason)).toContain("Await send()");
+
 		// Why drain first: the reader gives each queued chunk before it gives the error.
 		const drained = async (): Promise<unknown> => {
 			for (;;) {
@@ -309,6 +314,7 @@ describe("eventStream", () => {
 				}
 			}
 		};
+
 		await expect(drained()).rejects.toThrow("Await send()");
 	});
 
@@ -404,6 +410,7 @@ describe("eventStream", () => {
 		const response = eventStream(async () => new Promise(() => {}));
 
 		expect(getEventListeners(shutdownSignal(), "abort")).toStrictEqual([]);
+
 		await response.body?.cancel();
 	});
 

@@ -100,6 +100,7 @@ describe("createTestServer", () => {
 		await expect(createTestServer({ app, files: { a: "file", "a/b": "file" } })).rejects.toThrow(
 			/ENOTDIR|EEXIST/u,
 		);
+
 		const server = await createTestServer({ app });
 		onTestFinished(server.close);
 	});

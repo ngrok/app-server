@@ -82,7 +82,9 @@ describe("staticPages", () => {
 				],
 			},
 		});
+
 		const headers = about != null && "cdn" in about ? about.cdn.answers[0]?.headers : {};
+
 		expect(Object.keys(headers ?? {})).not.toContain("x-request-id");
 		expect(Object.keys(headers ?? {})).not.toContain("etag");
 		expect(about != null && "cdn" in about ? new TextDecoder().decode(about.cdn.body) : "").toBe(
@@ -94,7 +96,9 @@ describe("staticPages", () => {
 		const [about] = await pagesOf({ requestId: { headerName: "X-Correlation-Id" } }, ["/about"]);
 
 		expect(about).toMatchObject({ path: "/about", cdn: { file: "/about/index.html" } });
+
 		const headers = about != null && "cdn" in about ? about.cdn.answers[0]?.headers : {};
+
 		expect(Object.keys(headers ?? {})).not.toContain("x-correlation-id");
 	});
 
@@ -219,6 +223,7 @@ describe("staticPages", () => {
 				{ path: "/about", reason: "the body changes with the request" },
 			]);
 		}
+
 		await expect(pagesOf({ beforeStatic: [same] }, ["/about"])).resolves.toMatchObject([
 			{ path: "/about", cdn: { file: "/about/index.html" } },
 		]);
@@ -262,6 +267,7 @@ describe("staticPages", () => {
 		const [declared] = await pagesOf({ noindex: { unlessHeader: "x-ngrok-edge" } }, ["/about"]);
 
 		const answers = declared != null && "cdn" in declared ? declared.cdn.answers : [];
+
 		expect(answers.map(({ present, headers }) => [present, headers["x-robots-tag"]])).toStrictEqual(
 			[
 				[[], "noindex, nofollow"],
@@ -330,6 +336,7 @@ describe("staticPages", () => {
 		const [about] = await pagesOf({ noindex: { unlessHeader: "User-Agent" } }, ["/about"]);
 
 		const answers = about != null && "cdn" in about ? about.cdn.answers : [];
+
 		expect(answers.map(({ present, headers }) => [present, headers["x-robots-tag"]])).toStrictEqual(
 			[
 				[[], "noindex, nofollow"],

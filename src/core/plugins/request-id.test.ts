@@ -72,6 +72,7 @@ describe("requestId", () => {
 			"dd.trace_id": "11803532876627986230",
 			"dd.span_id": "67667974448284343",
 		};
+
 		expect(lines.map((line) => line.message)).toStrictEqual(["loading", "request"]);
 		expect(lines[0]?.attributes).toMatchObject(trace);
 		expect(lines[1]?.attributes).toMatchObject(trace);

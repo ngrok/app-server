@@ -157,6 +157,7 @@ describe("clientErrorsReactRouter", () => {
 			"    at Usage (http://localhost:3000/assets/usage-3f9a1c.js:12:34)",
 			"    at Usage (http://localhost:3000/assets/usage-3f9a1c.js:12:34)",
 		]);
+
 		for (const [, init] of send.mock.calls) {
 			const body = typeof init?.body === "string" ? init.body : "";
 

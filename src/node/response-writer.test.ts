@@ -271,10 +271,12 @@ describe("the node response writer", () => {
 			"Internal Server Error",
 		]);
 		expect([second.status, await second.text()]).toStrictEqual([500, "Internal Server Error"]);
+
 		await vi.waitFor(() => {
 			expect(linesOf("request")).toHaveLength(2);
 		});
 		const attributes: Readonly<Record<string, unknown>> = linesOf("request")[0]?.attributes ?? {};
+
 		expect([
 			attributes["http.request_id"],
 			attributes["http.status_code"],
@@ -304,9 +306,11 @@ describe("the node response writer", () => {
 			500,
 			"Internal Server Error",
 		]);
+
 		await vi.waitFor(() => {
 			expect(linesOf("request")).toHaveLength(2);
 		});
+
 		expect(linesOf("request").map((line) => line.attributes["http.status_code"])).toStrictEqual([
 			500, 500,
 		]);
@@ -343,10 +347,12 @@ describe("the node response writer", () => {
 
 		expect(locked.status).toBe(500);
 		expect(text.status).toBe(500);
+
 		await Promise.all([locked.text(), text.text()]);
 		await vi.waitFor(() => {
 			expect(linesOf("request")).toHaveLength(2);
 		});
+
 		expect(linesOf("request").map((line) => line.attributes["http.status_code"])).toStrictEqual([
 			500, 500,
 		]);
@@ -394,6 +400,7 @@ describe("the node response writer", () => {
 				);
 			},
 		});
+
 		expect(app).toBeDefined();
 
 		const response = await get(new URL("/old", url).href, { "Accept-Encoding": "gzip" });
@@ -404,6 +411,7 @@ describe("the node response writer", () => {
 		expect(response.headers["content-encoding"]).toBe("gzip");
 		expect(body).toContain("<main>");
 		expect(response.headers["content-security-policy"]).toContain(`'nonce-${nonce ?? "none"}'`);
+
 		await vi.waitFor(() => {
 			expect(linesOf("request").map((line) => line.attributes["http.url"])).toStrictEqual([
 				"/new",
@@ -500,8 +508,10 @@ describe("the node response writer", () => {
 			"HTTP/1.1 200 OK",
 			"http://localhost/url",
 		]);
+
 		// Why: Node.js answers an HTTP/1.1 request with no `Host` itself, before the listener.
 		const [status] = await probe("GET /url HTTP/1.1\r\nConnection: close");
+
 		expect(status).toBe("HTTP/1.1 400 Bad Request");
 	});
 
@@ -570,9 +580,11 @@ describe("the node response writer", () => {
 		const response = await fetch(url, { method: "HEAD" });
 
 		expect(response.status).toBe(500);
+
 		await vi.waitFor(() => {
 			expect(linesOf("request")).toHaveLength(1);
 		});
+
 		expect(linesOf("request")[0]?.attributes).toMatchObject({
 			"http.status_code": 500,
 			"network.bytes_written": 0,
@@ -588,9 +600,11 @@ describe("the node response writer", () => {
 		await bodyOf(response);
 
 		expect(response.statusCode).toBe(500);
+
 		await vi.waitFor(() => {
 			expect(linesOf("request")).toHaveLength(1);
 		});
+
 		expect(linesOf("unhandled error")).toHaveLength(1);
 	});
 });

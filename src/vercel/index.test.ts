@@ -185,7 +185,9 @@ describe("handler", () => {
 		const response = await fetch(
 			`http://127.0.0.1:${(server.address() as AddressInfo).port}/later`,
 		);
+
 		await expect(response.text()).resolves.toBe("answered");
+
 		await vi.waitFor(() => {
 			expect(closed).toBe(true);
 		});
@@ -195,6 +197,7 @@ describe("handler", () => {
 		});
 
 		expect(returned).toBe(false);
+
 		work.resolve(undefined);
 		await vi.waitFor(() => {
 			expect(returned).toBe(true);
@@ -319,8 +322,10 @@ describe("handler", () => {
 		await Promise.race([drain.promise, finished.promise]);
 
 		expect(returned).toBe(false);
+
 		(await drain.promise)();
 		await finished.promise;
+
 		expect(returned).toBe(true);
 	});
 
@@ -498,6 +503,7 @@ describe("host", () => {
 		await reader.cancel();
 
 		expect({ unread, first: first.value?.byteLength }).toStrictEqual({ unread: 0, first: 4096 });
+
 		// Why poll: the pipe cancels its source after the cancel returns.
 		await vi.waitFor(() => {
 			expect(cancels).toBe(1);

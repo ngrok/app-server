@@ -238,6 +238,7 @@ describe("trailingSlash", () => {
 			await expect(answerAsSent(never, `http://localhost${path}`)).resolves.toStrictEqual(page);
 			await expect(answerAsSent(always, `http://localhost${path}`)).resolves.toStrictEqual(page);
 		}
+
 		// Each path ends with `//` after the URL parse.
 		await expect(answerAsSent(always, String.raw`http://localhost/a\/`)).resolves.toStrictEqual({
 			status: 308,

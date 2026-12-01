@@ -144,14 +144,19 @@ describe("appServer with no options", () => {
 		await expect(serverEntry(undefined, { plugins, projectRoot: project })).resolves.toContain(
 			"const app = createServer(",
 		);
+
 		writeFileSync(join(project, "server.js"), "");
+
 		await expect(serverEntry(undefined, { plugins, projectRoot: project })).resolves.toContain(
 			`import(${JSON.stringify(join(project, "server.js"))}),`,
 		);
+
 		writeFileSync(join(project, "server.ts"), "");
+
 		await expect(serverEntry(undefined, { plugins, projectRoot: project })).resolves.toContain(
 			`import(${JSON.stringify(join(project, "server.ts"))}),`,
 		);
+
 		rmSync(project, { recursive: true, force: true });
 	});
 
@@ -171,6 +176,7 @@ describe("appServer with no options", () => {
 		expect(entry).toContain('import("@ngrok/app-server/tanstack-start"),');
 		expect(entry).toContain('import("edge-host"),');
 		expect(entry).toContain(`import(${JSON.stringify(join(project, "src/app.ts"))}),`);
+
 		rmSync(project, { recursive: true, force: true });
 	});
 
@@ -194,6 +200,7 @@ describe("appServer with no options", () => {
 		await expect(devServer("srever.ts")).rejects.toThrow(
 			`@ngrok/app-server found no module at ${join(project, "srever.ts")} for the \`app\` option. Give a path from the Vite root, ${project}.`,
 		);
+
 		const started = await devServer("server");
 		await started.close();
 	});
@@ -294,6 +301,7 @@ describe("appServer", () => {
 				"/help.htm": [sha256(boot)],
 			},
 		});
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -315,6 +323,7 @@ describe("appServer", () => {
 			JSON.parse(readFileSync(join(client, ".app-server.json"), "utf8"));
 
 		await buildApp();
+
 		expect(manifest()).toStrictEqual({
 			prerendered: [],
 			headers: {},
@@ -326,6 +335,7 @@ describe("appServer", () => {
 			JSON.stringify({ prerendered: ["/"], headers: { "/x": {} }, scriptHashes: {} }),
 		);
 		await buildApp();
+
 		expect(manifest()).toStrictEqual({
 			prerendered: ["/"],
 			headers: { "/x": {} },
@@ -444,6 +454,7 @@ describe("appServer", () => {
 			},
 		]);
 		expect(brotliDecompressSync(readFileSync(copy)).toString()).toBe(page);
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -543,6 +554,7 @@ describe("appServer", () => {
 			assetsPath: "/blog-assets/build/",
 			prerendered: ["/llms.txt"],
 		});
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -592,6 +604,7 @@ describe("appServer", () => {
 		expect(routes).not.toBe(bundleOnly);
 		expect(sameRoutes).toBe(routes);
 		expect(movedRoute).not.toBe(routes);
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -611,6 +624,7 @@ describe("appServer", () => {
 		await server.close();
 
 		expect(existsSync(join(outside, "build/client/.app-server.json"))).toBe(false);
+
 		rmSync(outside, { recursive: true, force: true });
 	});
 
@@ -692,6 +706,7 @@ describe("appServer", () => {
 		expect(emitted).toMatchObject([{ type: "chunk", fileName: "app-server.js" }]);
 		expect(entryFiles).toStrictEqual([join(directory, "build/server/app-server.js")]);
 		expect(DEFAULT_BUILD_PATHS.map((path) => join(directory, path))).toContain(entryFiles[0]);
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -726,6 +741,7 @@ describe("appServer", () => {
 
 		expect(given).toHaveLength(1);
 		expect(given[0]).toBe(logger);
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -787,6 +803,7 @@ describe("appServer", () => {
 		expect(reports).toHaveLength(2);
 		expect(reports[0]).toContain('"prerendered":[]');
 		expect(reports[1]).toContain('"prerendered":["/agents.txt"]');
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -890,12 +907,14 @@ describe("appServer", () => {
 		expect(() => appServer({ ...options, clientErrorsPath: "issues" })).toThrow(
 			'appServer needs a clientErrorsPath that starts with "/", not "issues".',
 		);
+
 		// Why: the browser or Hono changes each of these before the endpoint compares the path.
 		for (const path of ["/a/../_x", "//collector.example/_x", "/_x%20y", "/_x y"]) {
 			expect(() => appServer({ ...options, clientErrorsPath: path })).toThrow(
 				"appServer needs a clientErrorsPath that a browser sends as it is",
 			);
 		}
+
 		expect(() => appServer({ ...options, clientErrorsPath: "/_app/x-1.y_z~" })).not.toThrow();
 	});
 
@@ -947,6 +966,7 @@ describe("appServer", () => {
 			join(client, dirname(path), `.${basename(path)}.${extension}`);
 		for (const path of ["assets/app-abc.js", "docs/llms.txt", "docs/button.data", "index.html"]) {
 			const content = files[path]?.toString();
+
 			expect(gunzipSync(readFileSync(copy(path, "gz"))).toString()).toBe(content);
 			expect(brotliDecompressSync(readFileSync(copy(path, "br"))).toString()).toBe(content);
 		}
@@ -956,6 +976,7 @@ describe("appServer", () => {
 				false,
 			]);
 		}
+
 		expect(readFileSync(join(client, "release.tar.gz"), "utf8")).toBe("archive");
 		expect(readFileSync(join(client, "data.json.gz"), "utf8")).toBe("app data");
 		expect(readFileSync(join(client, "data.json.br"), "utf8")).toBe("app data");
@@ -1029,6 +1050,7 @@ describe("appServer", () => {
 				.filter((name) => name.includes("agents"))
 				.toSorted(),
 		).toStrictEqual([".agents.txt.br", "agents.txt"]);
+
 		rmSync(directory, { recursive: true, force: true });
 	});
 

@@ -57,6 +57,7 @@ describe("bench.ts report", () => {
 		const { status, markdown } = report(
 			writeResults("node", "CPU A", [{ route: "ssr", side: "head", outcome: "exits" }]),
 		);
+
 		expect(status).toBe(1);
 		expect(markdown).toContain("| `/ssr` rendered | exits ⚠️ |");
 	});
@@ -68,6 +69,7 @@ describe("bench.ts report", () => {
 				{ route: "api", side: "head", outcome: "fails" },
 			]),
 		);
+
 		expect(status).toBe(1);
 		expect(markdown).toContain("| 100 | fails | fails ⚠️ |");
 	});
@@ -79,6 +81,7 @@ describe("bench.ts report", () => {
 				{ route: "ssr", side: "head", outcome: "exits" },
 			]),
 		);
+
 		expect(status).toBe(0);
 	});
 
@@ -87,6 +90,7 @@ describe("bench.ts report", () => {
 			writeResults("node", "CPU A", [{ route: "api", side: "head", outcome: "ok", rps: 100 }]),
 			writeResults("deno", "CPU B", [{ route: "api", side: "head", outcome: "ok", rps: 100 }]),
 		);
+
 		expect(markdown).toContain("- node v1.0.0: CPU A, 4 CPUs, linux.");
 		expect(markdown).toContain("- deno v1.0.0: CPU B, 4 CPUs, linux.");
 	});

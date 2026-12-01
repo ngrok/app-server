@@ -24,6 +24,7 @@ describe("securityHeaders", () => {
 			"Content-Security-Policy",
 			"Permissions-Policy",
 		];
+
 		expect(Object.fromEntries(names.map((name) => [name, http.headers.get(name)]))).toStrictEqual({
 			"X-Content-Type-Options": "nosniff",
 			"Referrer-Policy": "strict-origin-when-cross-origin",
@@ -309,6 +310,7 @@ describe("withHeaderHook", () => {
 					},
 				}),
 		};
+
 		expect(async.name).toBe("async");
 	});
 });

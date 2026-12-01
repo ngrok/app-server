@@ -97,6 +97,7 @@ describe("createServer", () => {
 				await next();
 			},
 		};
+
 		expect(plugin.name).toBe("takes-lists");
 	});
 
@@ -277,6 +278,7 @@ describe("createServer", () => {
 				"shutdownDeadlineMs must be an integer from 0 to 2147483647",
 			);
 		}
+
 		expect(() => createServer({ shutdownDelayMs: 2_147_483_648 })).toThrow(
 			"shutdownDelayMs must be an integer from 0 to 2147483647",
 		);
@@ -509,6 +511,7 @@ describe("createServer", () => {
 
 		expect(headers["content-length"]).toBe("4");
 		expect(headers["transfer-encoding"]).toBeUndefined();
+
 		await server.shutdown();
 	});
 
@@ -544,6 +547,7 @@ describe("createServer", () => {
 		});
 
 		await expect.poll(() => cancel.mock.calls.length).toBe(1);
+
 		await server.shutdown();
 	});
 
@@ -568,6 +572,7 @@ describe("createServer", () => {
 		request.destroy();
 
 		await expect.poll(() => cancel.mock.calls.length).toBe(1);
+
 		await server.shutdown();
 	});
 
@@ -580,6 +585,7 @@ describe("createServer", () => {
 		const response = await fetch(server.urls[0] ?? "");
 
 		await expect(response.text()).resolves.toBe("true");
+
 		await server.shutdown();
 	});
 
@@ -592,6 +598,7 @@ describe("createServer", () => {
 		const response = await fetch(new URL("/items", server.urls[0]));
 
 		await expect(response.text()).resolves.toBe("DELETE /items");
+
 		await server.shutdown();
 	});
 
@@ -622,6 +629,7 @@ describe("createServer", () => {
 		});
 
 		expect(body).toBe("TRACE https:");
+
 		await server.shutdown();
 	});
 
@@ -639,6 +647,7 @@ describe("createServer", () => {
 		});
 
 		await expect(response.text()).resolves.toBe("https: form");
+
 		await server.shutdown();
 	});
 
@@ -714,7 +723,9 @@ describe("createServer", () => {
 			const events = await fetch(new URL("/events", server?.urls[0]));
 			const reader = events.body?.getReader();
 			const read = async () => new TextDecoder().decode((await reader?.read())?.value);
+
 			await expect(read()).resolves.toBe("data: open\n\n");
+
 			return { server, more, reader, read };
 		};
 		// Why this order: the stream of the first server is open before the second server starts.
@@ -727,7 +738,9 @@ describe("createServer", () => {
 		// Why a clean end: a stream that the drain deadline cuts fails its reader.
 		await expect(first.reader?.read()).resolves.toStrictEqual({ done: true, value: undefined });
 		expect((await fetch(new URL("/readyz", second.server?.urls[0]))).status).toBe(200);
+
 		second.more.resolve(undefined);
+
 		await expect(second.read()).resolves.toBe("data: still open\n\n");
 	});
 
@@ -1030,8 +1043,10 @@ describe("defaultPlugins", () => {
 
 		expect(statuses).toStrictEqual([308, 200, 404]);
 		expect(modes).toStrictEqual(["production"]);
+
 		await vi.waitFor(() => {
 			collectGarbage();
+
 			expect(info?.deref() == null).toBe(true);
 		});
 	});
@@ -1878,8 +1893,10 @@ describe("the pipeline", () => {
 
 			expect([head.status, [...head.headers]]).toStrictEqual([get.status, [...get.headers]]);
 			await expect(head.text()).resolves.toBe("");
+
 			await get.text();
 		}
+
 		expect(summary(lines)).toStrictEqual(Array.from({ length: 4 }, () => ["request", 200]));
 	});
 
@@ -2107,6 +2124,7 @@ describe("the pipeline", () => {
 			[200, html, null, privately, null, null],
 			[308, "", null, null, "/x%0A", null],
 		]);
+
 		// Why a count: a line goes out when its response closes, which can be after the next request.
 		const counts = () => {
 			const count: Record<string, number> = {};
@@ -2116,6 +2134,7 @@ describe("the pipeline", () => {
 			}
 			return count;
 		};
+
 		await expect.poll(counts).toStrictEqual({
 			"listening undefined": 1,
 			"request 200": 15,
@@ -2125,6 +2144,7 @@ describe("the pipeline", () => {
 			"unhandled error A non-Error value was thrown: boom": 1,
 			"unhandled error bang": 1,
 		});
+
 		await server.shutdown();
 	});
 });
