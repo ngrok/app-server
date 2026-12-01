@@ -670,6 +670,7 @@ describe("staleBuildReactRouter with a real router and no loaders", () => {
 		await vi.waitFor(() => {
 			expect(documentLoads).toStrictEqual(["http://localhost:3000/usage"]);
 		});
+
 		expect(router.state.location.pathname).toBe("/dashboard");
 	});
 
@@ -686,6 +687,7 @@ describe("staleBuildReactRouter with a real router and no loaders", () => {
 		await vi.waitFor(() => {
 			expect(documentLoads).toStrictEqual(["http://localhost:3000/settings#usage"]);
 		});
+
 		expect(router.state.location.pathname).toBe("/dashboard");
 	});
 

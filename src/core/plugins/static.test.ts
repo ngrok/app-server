@@ -1319,8 +1319,10 @@ describe("prerendered markdownTwins", () => {
 		});
 
 		await expect((await request("/button", markdown)).text()).resolves.toBe("# Button");
+
 		for (const path of ["/secret", "/escape"]) {
 			const response = await request(path, markdown);
+
 			await expect(response.text()).resolves.toBe("rendered");
 			expect(response.headers.get("Vary")).toBeNull();
 		}
@@ -1542,6 +1544,7 @@ describe("prerendered markdownTwins in development", () => {
 		});
 
 		await request("/docs/button", markdown);
+
 		await expect((await request("/docs/button?q=filter", markdown)).text()).resolves.toBe(
 			"rendered",
 		);

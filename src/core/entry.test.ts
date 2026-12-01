@@ -150,6 +150,7 @@ describe("createEntry", () => {
 		});
 		await page.text();
 		const development = { kept: [...kept], written: written.slice(1) };
+
 		await expect(entry([fails]).start()).rejects.toThrow("config server down");
 
 		expect(production).toStrictEqual({
@@ -198,7 +199,9 @@ describe("createEntry", () => {
 		).rejects.toThrow(
 			"No plugin runs the dev server, so Vite serves no source module, HMR client, or CSS. Add assets() to the plugin list.",
 		);
+
 		const built = await entry.fetch(new Request("http://localhost/about"), {});
+
 		await expect(built.text()).resolves.toBe("rendered");
 	});
 
@@ -296,6 +299,7 @@ describe("createEntry", () => {
 			entry.fetchDev(new Request("http://localhost/"), { devServer: async (_, next) => next() });
 
 		await expect(request()).rejects.toThrow("config server down");
+
 		const response = await request();
 
 		await expect(response.text()).resolves.toBe("rendered");
@@ -547,6 +551,7 @@ describe("createEntry", () => {
 		await expect(entry.fetch(new Request("http://localhost/about"), {})).rejects.toThrow(
 			"config server down",
 		);
+
 		const response = await entry.fetch(new Request("http://localhost/about"), {});
 		const later = await entry.fetch(new Request("http://localhost/about"), {});
 

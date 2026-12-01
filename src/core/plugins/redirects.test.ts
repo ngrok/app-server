@@ -148,6 +148,7 @@ describe("redirects", () => {
 				moved,
 			);
 		}
+
 		await expect(redirectedAsSent(rules, "http://localhost/a{b}")).resolves.toStrictEqual({
 			status: 301,
 			location: "/braces",
@@ -218,6 +219,7 @@ describe("redirects", () => {
 		await expect(
 			redirectedAsSent([{ from: "/old", to: "/new" }], String.raw`http://a\old/`),
 		).resolves.toStrictEqual(noRedirect);
+
 		for (const url of ["http://a?b/other", "http://a#b/other"]) {
 			await expect(redirectedAsSent([{ from: "/", to: "/home" }], url)).resolves.toStrictEqual(
 				noRedirect,

@@ -28,7 +28,9 @@ describe("servedApps", () => {
 		const pending = apps.serve(old, async () => held);
 
 		await apps.serve(entryFor(), async () => "new app");
+
 		expect(old.stopPlugins).not.toHaveBeenCalled();
+
 		release("old app");
 		await pending;
 
@@ -80,9 +82,11 @@ describe("servedApps", () => {
 		await apps.serve(current, async () => "current app");
 
 		const stopping = apps.stopAll().then(() => "stopped");
+
 		await expect(Promise.race([stopping, Promise.resolve("pending")])).resolves.toBe("pending");
 
 		finishHooks();
+
 		await expect(stopping).resolves.toBe("stopped");
 	});
 
@@ -94,14 +98,17 @@ describe("servedApps", () => {
 		);
 		await apps.serve(old, async () => "old app");
 		await apps.serve(entryFor(), async () => "new app");
+
 		expect(old.stopPlugins).toHaveBeenCalledTimes(1);
 
 		const stopping = apps.stopAll().then(() => "stopped");
 		// Why wait: without the hook, `stopAll` resolves within a few microtasks.
 		await sleep(20);
+
 		await expect(Promise.race([stopping, Promise.resolve("pending")])).resolves.toBe("pending");
 
 		finishHook(undefined);
+
 		await expect(stopping).resolves.toBe("stopped");
 	});
 });

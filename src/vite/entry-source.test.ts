@@ -55,6 +55,7 @@ describe("environmentOptions", () => {
 		expect(
 			environmentOptions({ TRUST_FORWARDED_PROTO: "1", TRUSTED_PROXY_HOPS: "2" }),
 		).toStrictEqual({ trustForwardedProto: true, trustedProxyHops: 2 });
+
 		for (const env of [
 			{},
 			{ TRUST_FORWARDED_PROTO: "", TRUSTED_PROXY_HOPS: "" },

@@ -21,13 +21,17 @@ describe("logWriter", () => {
 
 		sink.log({ level: "info", message: "first", attributes: {} });
 		sink.log({ level: "warn", message: "second", attributes: { "http.status_code": 500 } });
+
 		expect(write).not.toHaveBeenCalled();
+
 		await new Promise<void>((resolve) => {
 			setImmediate(resolve);
 		});
 
 		expect(write).toHaveBeenCalledTimes(1);
+
 		const lines = String(write.mock.calls[0]?.[0]).split("\n");
+
 		expect(lines.map((line): unknown => (line === "" ? line : JSON.parse(line)))).toStrictEqual([
 			{ time: expect.any(String), level: "info", message: "first" },
 			{ time: expect.any(String), level: "warn", message: "second", "http.status_code": 500 },
@@ -51,6 +55,7 @@ describe("logWriter", () => {
 		});
 
 		const lines = stdout.trimEnd().split("\n");
+
 		expect(lines).toHaveLength(1001);
 		expect(JSON.parse(lines.at(-1) ?? "")).toMatchObject({ message: "exiting" });
 	});
@@ -62,7 +67,9 @@ describe("logWriter", () => {
 		logWriter.flush();
 
 		expect(write).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"message":"stopped"'));
+
 		flushLogs();
+
 		expect(write).toHaveBeenCalledTimes(1);
 	});
 });

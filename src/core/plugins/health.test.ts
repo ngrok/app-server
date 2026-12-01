@@ -147,6 +147,7 @@ describe("health", () => {
 		const ready = await fetch?.(new Request("http://localhost/readyz"));
 
 		expect(ready?.status).toBe(503);
+
 		await stopped;
 	});
 
@@ -172,6 +173,7 @@ describe("health", () => {
 
 		expect(ready.status).toBe(503);
 		expect(page.status).toBe(200);
+
 		await page.text();
 		await ready.text();
 		await stopped;

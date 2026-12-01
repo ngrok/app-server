@@ -44,6 +44,7 @@ describe("cspNonce", () => {
 		vi.stubGlobal("document", browserDocument(html));
 
 		const nonce = cspNonce();
+
 		expect(nonce).toMatch(/^[\w+/]+=*$/u);
 		expect(browserCspNonce()).toBe(nonce);
 		expect(html).toContain(`nonce="${nonce}"`);
@@ -63,6 +64,7 @@ describe("cspNonce", () => {
 
 		const [, nonce] =
 			/'nonce-(?<nonce>[^']+)'/u.exec(response.headers.get("Content-Security-Policy") ?? "") ?? [];
+
 		expect(nonce).toMatch(/^[\w+/]+=*$/u);
 		await expect(response.text()).resolves.toContain(`nonce="${nonce}"`);
 		await expect(withRequestContext({ cspNonce: "test-nonce" }, () => cspNonce())).resolves.toBe(

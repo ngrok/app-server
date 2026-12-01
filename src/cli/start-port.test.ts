@@ -92,6 +92,7 @@ describe("listenFromPort", () => {
 			outcome instanceof Error
 				? { refused: outcome.message === `Port ${taken} is already in use` }
 				: { port: outcome, shared };
+
 		expect([{ refused: true }, { port: taken, shared: [taken] }]).toContainEqual(result);
 	});
 

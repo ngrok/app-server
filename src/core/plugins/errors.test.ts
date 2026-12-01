@@ -508,6 +508,7 @@ describe("errors", () => {
 		const on = await testServer({ plugins: defaultPlugins({ errors: true }) });
 
 		await expect((await off.request("/_app/issues", report())).text()).resolves.toBe("rendered");
+
 		const response = await on.request("/_app/issues", report());
 
 		expect(response.status).toBe(204);

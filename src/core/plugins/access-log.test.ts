@@ -179,6 +179,7 @@ describe("accessLog", () => {
 		});
 
 		const response = await request("/");
+
 		await expect(response.text()).rejects.toThrow("render failed");
 
 		expect(lines[0]?.attributes["http.aborted"]).toBe(true);
@@ -371,6 +372,7 @@ describe("accessLog", () => {
 			"network.bytes_written",
 			"duration",
 		];
+
 		expect(lines.map((line) => Object.keys(line.attributes))).toStrictEqual([
 			[...keys, "usr.id"],
 			[...keys, "http.aborted", "usr.id"],
@@ -538,9 +540,11 @@ describe("accessLog on the Node.js listener", () => {
 
 		expect([short.status, await short.text()]).toStrictEqual([500, "Internal Server Error"]);
 		expect([long.status, await long.text()]).toStrictEqual([500, "Internal Server Error"]);
+
 		await vi.waitFor(() => {
 			expect(requestLines()).toHaveLength(2);
 		});
+
 		expect(requestLines().map((line) => line.attributes)).toMatchObject([
 			{ "http.status_code": 500, "network.bytes_written": 21 },
 			{ "http.status_code": 500, "network.bytes_written": 21 },
@@ -639,9 +643,11 @@ describe("accessLog on the Node.js listener", () => {
 		});
 
 		expect([response.status, await response.text()]).toStrictEqual([500, "Internal Server Error"]);
+
 		await vi.waitFor(() => {
 			expect(requestLines()).toHaveLength(1);
 		});
+
 		expect(requestLines()[0]?.attributes).toMatchObject({
 			"http.status_code": 500,
 			"network.bytes_written": 21,

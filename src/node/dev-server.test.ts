@@ -112,6 +112,7 @@ describe("devServerStage", () => {
 		await server?.shutdown();
 
 		const policy = "script-src 'self' 'sha256-5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw='";
+
 		expect(ok.headers.get("Content-Security-Policy")).toBe(policy);
 		expect(notModified.status).toBe(304);
 		expect(notModified.headers.get("Content-Security-Policy")).toBe(policy);
@@ -157,6 +158,7 @@ describe("devServerStage", () => {
 		await server?.shutdown();
 
 		const policy = "script-src 'self' 'sha256-5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw='";
+
 		expect(served.headers.get("Content-Security-Policy")).toBe(policy);
 		expect(noBase.headers.get("Content-Security-Policy")).toBe(policy);
 		expect(passed.headers.get("Content-Security-Policy")).toMatch(/^script-src 'nonce-/u);
@@ -232,6 +234,7 @@ describe("devServerStage", () => {
 			});
 
 			expect([head.status, head.headers.get("X-Request-Id")]).toStrictEqual([418, "abc-123"]);
+
 			await vi.waitFor(() => {
 				expect(reports).toStrictEqual([{ status: 418, bytes: 0, requestId: "abc-123" }]);
 			});

@@ -208,6 +208,7 @@ describe("runtime", () => {
 
 		// Why through JSON: the client gets the manifest as JSON, which has no field that is `undefined`.
 		const sent: unknown = await Response.json(manifest).json();
+
 		await expect(document.json()).resolves.toStrictEqual(sent);
 		await expect(discovery.json()).resolves.toStrictEqual(sent);
 	});

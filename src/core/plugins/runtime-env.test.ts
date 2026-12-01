@@ -254,6 +254,7 @@ describe("runtimeEnv", () => {
 			expect([response.status, response.headers.get("ETag")]).toStrictEqual([200, null]);
 			await expect(response.text()).resolves.toContain("app-server-public-env");
 		}
+
 		expect(etag).not.toBe("");
 	});
 
@@ -491,6 +492,7 @@ describe("runtimeEnv, the bytes of a document", () => {
 		for (const chunk of kinds) {
 			await expect(sent([chunk, chunk])).resolves.toBe(`${withValues}${page}`);
 		}
+
 		await expect(sent([page])).rejects.toThrow("A response body gave a chunk that is not bytes.");
 		await expect(sent([kinds[0], page])).rejects.toThrow(
 			"A response body gave a chunk that is not bytes.",

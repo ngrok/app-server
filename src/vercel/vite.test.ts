@@ -188,13 +188,16 @@ describe("vercel", () => {
 		});
 
 		const client = join(site, ".vercel/output/functions/index.func/build/client");
+
 		expect(filesUnder(client)).toStrictEqual([
 			".app-server-files.json",
 			".feed.xml.gz",
 			"blog/.index.html.br",
 			"feed.xml",
 		]);
+
 		const list = json(join(client, ".app-server-files.json")) as { builtAt: number };
+
 		expect(list).toStrictEqual({
 			builtAt: expect.any(Number),
 			files: {
@@ -226,6 +229,7 @@ describe("vercel", () => {
 		});
 
 		const siteOutput = join(site, ".vercel/output");
+
 		expect(existsSync(join(siteOutput, "static"))).toBe(false);
 		expect(filesUnder(join(siteOutput, "functions/index.func/build/client"))).toStrictEqual([
 			".app-server-files.json",
@@ -317,6 +321,7 @@ describe("vercel", () => {
 		});
 
 		const siteOutput = join(site, ".vercel/output");
+
 		expect(filesUnder(join(siteOutput, "static"))).toStrictEqual([
 			"_app-server/pages/0/index.html",
 			"_app-server/pages/1/index.html",
@@ -334,6 +339,7 @@ describe("vercel", () => {
 			"docs/index.html",
 			"drafts/index.html",
 		]);
+
 		const { routes } = json(join(siteOutput, "config.json")) as { routes: object[] };
 		const accept = {
 			type: "header",
@@ -359,6 +365,7 @@ describe("vercel", () => {
 				dest: `/_app-server/pages${file}`,
 			},
 		];
+
 		expect(
 			routes.slice(
 				0,
@@ -394,6 +401,7 @@ describe("vercel", () => {
 		});
 
 		const pages = join(site, ".vercel/output/static/_app-server/pages");
+
 		expect(filesUnder(pages)).toStrictEqual(["1/index.html"]);
 		expect(readFileSync(join(pages, "1/index.html"), "utf8")).toBe("CDN /b");
 	});
@@ -428,6 +436,7 @@ describe("vercel", () => {
 		const { routes } = json(join(site, ".vercel/output/config.json")) as {
 			routes: { src?: string }[];
 		};
+
 		expect(
 			routes.map(({ src }) => src).filter((src) => src?.endsWith("/$") === true),
 		).toStrictEqual(["^/about/$"]);
@@ -463,6 +472,7 @@ describe("vercel", () => {
 		const served = new Set(
 			routes.map(({ src }) => src).filter((src) => src?.startsWith("^/p") === true),
 		);
+
 		expect(routes.length).toBeLessThanOrEqual(2048);
 		expect(served.size).toBeGreaterThan(1000);
 		expect(served.has(`^/p${paths.length - 1}$`)).toBe(false);

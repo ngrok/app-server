@@ -116,9 +116,11 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 		await sent;
 
 		expect(timers).toHaveLength(1);
+
 		// Why not the context in the assertion: a failure would print each field of it.
 		await vi.waitFor(() => {
 			collectGarbage();
+
 			expect(context?.deref() == null).toBe(true);
 		});
 	});
@@ -194,7 +196,9 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 			cspNonce: "test-nonce",
 			clientAddress,
 		};
+
 		expect(seen).toStrictEqual([values, values, values]);
+
 		const line = (message: string, traceId: string) => ({
 			level: "info",
 			message,
@@ -206,6 +210,7 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 			},
 		});
 		const written = lines.filter(({ attributes }) => "trace_id" in attributes);
+
 		// Why `trace-2` after the response: the logger keeps the fields that the request had at its end.
 		expect(written.filter(({ message }) => message !== "request")).toStrictEqual([
 			line("in the request", "trace-1"),
@@ -318,7 +323,9 @@ describe("appFetch", () => {
 
 		await expect(response.text()).resolves.toBe("outer, inner");
 		expect(seen).toStrictEqual(["outer-id", "outer-id"]);
+
 		const requestLines = lines.filter((line) => line.attributes["http.status_code"] != null);
+
 		expect(requestLines.map((line) => line.attributes["http.route"])).toStrictEqual(["/outer"]);
 	});
 
@@ -358,6 +365,7 @@ describe("appFetch", () => {
 		await (await server.request("/outer")).text();
 
 		const requestLines = lines.filter((line) => line.attributes["http.status_code"] != null);
+
 		expect(requestLines.map((line) => line.attributes["http.route"])).toStrictEqual(["/outer"]);
 	});
 
