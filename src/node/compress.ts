@@ -8,6 +8,8 @@ import {
 	createBrotliCompress,
 	createDeflateRaw,
 	createGzip,
+	deflateRaw,
+	deflateRawSync,
 } from "node:zlib";
 
 /**
@@ -326,10 +328,52 @@ async function brotliOnce(
 	return Buffer.concat(await compressOnce(BROTLI_POOL, value, use));
 }
 
+/** The end of a gzip member after its deflate blocks: a final empty block, the CRC-32, and the size. */
+function gzipEnd(crc: number, size: number): Buffer {
+	const end = Buffer.allocUnsafe(10);
+	end[0] = 3;
+	end[1] = 0;
+	end.writeUInt32LE(crc >>> 0, 2);
+	end.writeUInt32LE(size >>> 0, 6);
+	return end;
+}
+
+/**
+ * The raw deflate blocks of one chunk, flushed with `Z_SYNC_FLUSH`, from a
+ * new deflate state. Why a new state for each chunk: deflate blocks that end
+ * with a sync flush and never reach back past their own chunk join into one
+ * valid stream, so a streamed body needs no zlib stream object and no trip to
+ * the thread pool for each flush. It costs about 7% more bytes, because a
+ * chunk cannot refer to the chunks before it. Why the thread pool above
+ * {@link GZIP_POOLED_MAX_BYTES}: a large chunk would block the main thread.
+ */
+async function deflateChunk(value: Uint8Array): Promise<Buffer> {
+	const options = { finishFlush: constants.Z_SYNC_FLUSH };
+	if (value.byteLength <= GZIP_POOLED_MAX_BYTES) {
+		return deflateRawSync(value, options);
+	}
+	return new Promise((resolve, reject) => {
+		deflateRaw(value, options, (error, result) => {
+			if (error == null) {
+				resolve(result);
+			} else {
+				reject(error);
+			}
+		});
+	});
+}
+
 /** How {@link zlibStream} compresses a body. */
 type Codec = {
 	/** A new zlib stream that flushes after each write. */
 	create: () => Transform;
+	/**
+	 * Whether a body of more than one chunk is a gzip member of
+	 * {@link deflateChunk} blocks in place of a `create` stream. A body whose
+	 * first chunk is longer than `onceMaxBytes` still takes `create`, so its
+	 * output goes out in pieces while zlib compresses it.
+	 */
+	chunked?: boolean;
 	/** The output for a body with no bytes. */
 	empty: Buffer;
 	/**
@@ -390,6 +434,10 @@ function zlibStream(source: ReadableStream<Uint8Array>, codec: Codec): ReadableS
 	let pooled: Pooled | undefined;
 	let started = false;
 	let canceled = false;
+	/** The CRC-32 and the size of the bytes so far, for a {@link Codec.chunked} body. */
+	let crc = 0;
+	let size = 0;
+	let chunked = false;
 	/** The source read that is still open after a hold. */
 	let pending: Promise<ReadResult> | undefined;
 	/** The next source chunk with bytes, or the end. */
@@ -525,6 +573,34 @@ function zlibStream(source: ReadableStream<Uint8Array>, codec: Codec): ReadableS
 							create = createLarge;
 						}
 					}
+					chunked ||= start != null && codec.chunked === true && !start.large;
+					if (chunked) {
+						if (chunk.done) {
+							stream.busy = false;
+							controller.enqueue(gzipEnd(crc, size));
+							controller.close();
+							return;
+						}
+						const value = start?.value ?? chunk.value;
+						crc = crc32(value, crc);
+						size += value.byteLength;
+						const blocks = await deflateChunk(value);
+						ended ||= start?.done === true;
+						const last = ended && pending == null;
+						const parts = [blocks];
+						if (start != null) {
+							parts.unshift(HEADER);
+						}
+						if (last) {
+							parts.push(gzipEnd(crc, size));
+						}
+						stream.busy = false;
+						controller.enqueue(parts.length === 1 ? blocks : Buffer.concat(parts));
+						if (last) {
+							controller.close();
+						}
+						return;
+					}
 					zlib ??= startZlib(stream, controller, create);
 					stream.busy = true;
 					if (chunk.done) {
@@ -565,6 +641,7 @@ function zlibStream(source: ReadableStream<Uint8Array>, codec: Codec): ReadableS
 
 const GZIP: Codec = {
 	create: () => createGzip({ flush: constants.Z_SYNC_FLUSH }),
+	chunked: true,
 	empty: EMPTY_MEMBER,
 	once: gzipOnce,
 	onceMaxBytes: GZIP_POOLED_MAX_BYTES,

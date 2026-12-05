@@ -45,23 +45,33 @@ describe("streamingCompress", () => {
 		).toBe("<html>shell");
 	});
 
-	it("sends brotli to a client that prefers it, and its first chunk before the stream ends", async () => {
-		const held = heldStream("<html>shell");
+	it("sends gzip to a client that prefers brotli when the body still streams, and brotli to a client that takes only brotli", async () => {
+		const both = heldStream("<html>shell");
+		const brOnly = heldStream("<html>shell");
+		const helds = [both, brOnly];
 		const { request } = await testServer({
 			plugins: [streamingCompress()],
-			render: async () => held.response,
+			render: async () => helds.shift()?.response ?? new Response(null),
 		});
 
-		const response = await request("/streamed", {
+		const gzipped = await request("/streamed", {
 			headers: { "Accept-Encoding": "gzip, deflate, br" },
 		});
-		const reader = response.body?.getReader();
-		const first = await reader?.read();
-		held.release();
+		const gzipFirst = await gzipped.body?.getReader().read();
+		both.release();
+		const brotli = await request("/streamed", { headers: { "Accept-Encoding": "br" } });
+		const brotliFirst = await brotli.body?.getReader().read();
+		brOnly.release();
 
-		expect(response.headers.get("Content-Encoding")).toBe("br");
+		expect(gzipped.headers.get("Content-Encoding")).toBe("gzip");
 		expect(
-			brotliDecompressSync(first?.value ?? new Uint8Array(), {
+			gunzipSync(gzipFirst?.value ?? new Uint8Array(), {
+				finishFlush: constants.Z_SYNC_FLUSH,
+			}).toString(),
+		).toBe("<html>shell");
+		expect(brotli.headers.get("Content-Encoding")).toBe("br");
+		expect(
+			brotliDecompressSync(brotliFirst?.value ?? new Uint8Array(), {
 				finishFlush: constants.BROTLI_OPERATION_FLUSH,
 			}).toString(),
 		).toBe("<html>shell");

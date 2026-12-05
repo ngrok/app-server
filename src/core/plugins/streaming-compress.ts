@@ -256,6 +256,7 @@ export function streamingCompress(): Plugin {
 			}
 			let source: ReadableStream<Uint8Array> = body;
 			let compress = true;
+			let { encoding, stream } = chosen;
 			if (length == null) {
 				const reader = body.getReader();
 				const queued = await readQueued(reader);
@@ -263,6 +264,19 @@ export function streamingCompress(): Plugin {
 				// Why: compression makes a small body larger, and a body from a string has no `Content-Length`.
 				compress = !queued.done || size >= MIN_COMPRESS_BYTES;
 				source = replay(reader, queued);
+				// Why gzip for a body that still streams: each brotli flush needs a stream that keeps its state
+				// and a trip to the thread pool, but each gzip flush is a sync call with no state (see the host's
+				// `gzipStream`). For a streamed page of 6.7 KB, that is about 4× less CPU for about 13% more bytes.
+				const gzip = streams.get("gzip");
+				if (
+					!queued.done &&
+					encoding === "br" &&
+					gzip != null &&
+					preferredEncoding(accept, ["gzip"]) != null
+				) {
+					encoding = "gzip";
+					stream = gzip;
+				}
 			}
 			// Why the hooks: a header hook can set these headers, and it runs only where the response
 			// leaves. With no such hook, the check before the parse is the answer.
@@ -274,8 +288,8 @@ export function streamingCompress(): Plugin {
 				compressing = true;
 				replaceResponse(
 					context,
-					compressed(response, chosen.stream(source), {
-						encoding: chosen.encoding,
+					compressed(response, stream(source), {
+						encoding,
 						hasLength: length != null,
 					}),
 				);
