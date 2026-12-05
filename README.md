@@ -308,6 +308,16 @@ createServer({
 });
 ```
 
+Compression is the largest cost of the server for a rendered page. We measured the 6.7 KB streamed page `/endpoints` of the ebi app fixture, with `defaultPlugins()` and a CSP, at 200 connections with `oha` 1.17. The server ran as one process on Node.js 26.14 on Linux, with 8 vCPUs. With `streaming-compress`, each request cost 1.39 ms of CPU, and the server sent 1,351–1,373 requests per second. Without it, each request cost 0.84–0.86 ms, and the server sent 1,574–1,620 requests per second, with 15% less peak resident memory. With no plugins, each request cost 0.78 ms, which is mostly the React render.
+
+Behind an ngrok endpoint, the [`compress-response`](https://ngrok.com/docs/traffic-policy/actions/compress-response) action of the Traffic Policy compresses each response at the edge, with brotli or gzip. It streams, so a page shell still goes out at once. It skips a response that is encoded already, so a static file still gets the brotli copy from the build:
+
+```yaml
+on_http_response:
+  - actions:
+      - type: compress-response
+```
+
 Keep `assets` in the array, because it runs Vite in development.
 
 Two plugins of one option of `defaultPlugins()`, such as `defaultPlugins()` with a second `bodyLimit()`, stop startup. The check covers the plugins of the options `health`, `requestId`, `accessLog`, `securityHeaders`, `bodyLimit`, `noindex`, `buildId`, `contentSecurityPolicy`, `env`, `trailingSlash`, and `prerendered`. It does not cover `redirects()`, because a second table is valid. Two copies do not act as one: a value that the app gave is lost, or both act, such as two trailing-slash redirects that loop. Use the option. To put your own copy at another place, turn the option off with `false`, as `health`, `securityHeaders`, `bodyLimit`, and `buildId` allow, or filter the default out of the list by its `name`.
