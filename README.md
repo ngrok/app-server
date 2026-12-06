@@ -479,6 +479,8 @@ If the build recorded no hashes for an HTML file, the list is only `'self'`, and
 
 In development, `app-server start` sends the same policy. A rendered page gets a nonce. An HTML file in Vite's public directory, such as `public/offline.html`, gets the hashes of its inline scripts, so a script that production blocks is blocked in development too.
 
+In development behind an [Amp portal](https://ampcode.com/docs/orbs/portals), a rendered page also gets the portal's review widget script, with the page's nonce, before `</head>`. The portal adds its own copy of the widget with no nonce, which the policy blocks. A request has the portal's `X-Amp-Authenticated` header only when it comes through the portal, so other development requests and production get no script.
+
 ```ts
 createServer({
 	plugins: defaultPlugins({

@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { testServer } from "../../test-server.js";
-import { defaultPlugins } from "../create-server.js";
+import { productionSetup, stubFramework, testServer } from "../../test-server.js";
+import { createServer, defaultPlugins, serverInternals } from "../create-server.js";
 import { withHeaderHook } from "../header-hook.js";
 import type { Plugin } from "../types.js";
 import { contentSecurityPolicy, securityHeaders } from "./security-headers.js";
-import { prerendered } from "./static.js";
+import { assets, prerendered } from "./static.js";
 
 describe("securityHeaders", () => {
 	it("sets the defaults, and sets HSTS on an HTTPS request only", async () => {
@@ -284,6 +284,43 @@ describe("contentSecurityPolicy", () => {
 		expect((await request("/preview/x")).headers.get("Content-Security-Policy")).toMatch(
 			/^script-src 'nonce-[\w+/]{22}==' 'strict-dynamic'; frame-ancestors 'self'$/u,
 		);
+	});
+
+	it("adds the Amp portal review script with the nonce in development behind the portal, and nowhere else", async () => {
+		const render = async () =>
+			new Response("<html><head><title>x</title></head><body></body></html>", {
+				headers: { "Content-Type": "text/html" },
+			});
+		const portal = { headers: { "X-Amp-Authenticated": "amp-user=yes" } };
+		const logger = { log: () => {} };
+		// Why a new plugin for each server: `setup` reads the mode, and each server runs it.
+		const policy = ({ scriptSrc }: { scriptSrc: string }) => `script-src ${scriptSrc}`;
+		const app = createServer({ plugins: [contentSecurityPolicy({ policy }), assets()], logger });
+		const framework = stubFramework(render);
+		await serverInternals(app)?.prepare({
+			...(await productionSetup({ logger })),
+			mode: "development",
+			devServer: async (_, next) => next(),
+			prerenderedPaths: [],
+		});
+		const { request: production } = await testServer({
+			plugins: [contentSecurityPolicy({ policy })],
+			render,
+		});
+
+		const reviewed = await app.request("/", portal, { framework });
+		const html = await reviewed.text();
+		const nonce = /'nonce-(?<nonce>[^']+)'/u.exec(
+			reviewed.headers.get("Content-Security-Policy") ?? "",
+		)?.groups?.nonce;
+
+		expect(html).toBe(
+			`<html><head><title>x</title><script nonce="${nonce}" data-amp-portal-review src="https://ampcode.com/api/app-kit/v1/portal-review.js" defer></script></head><body></body></html>`,
+		);
+		await expect((await app.request("/", undefined, { framework })).text()).resolves.not.toContain(
+			"portal-review",
+		);
+		await expect((await production("/", portal)).text()).resolves.not.toContain("portal-review");
 	});
 
 	it("sets no CSP on a response that is not HTML", async () => {
