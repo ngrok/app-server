@@ -287,9 +287,20 @@ describe("contentSecurityPolicy", () => {
 	});
 
 	it("adds the Amp portal review script with the nonce in development behind the portal, and nowhere else", async () => {
-		const render = async () =>
-			new Response("<html><head><title>x</title></head><body></body></html>", {
-				headers: { "Content-Type": "text/html" },
+		const page = "<html><head><title>x</title></head><body></body></html>";
+		const render = async (request: Request) =>
+			new Response(page, {
+				headers: {
+					"Content-Type": "text/html",
+					"Content-Length": String(page.length),
+					ETag: '"page"',
+					...Object.fromEntries(
+						["Content-Security-Policy", "X-Amp-Review-Widget"].flatMap((name) => {
+							const value = new URL(request.url).searchParams.get(name);
+							return value == null ? [] : [[name, value]];
+						}),
+					),
+				},
 			});
 		const portal = { headers: { "X-Amp-Authenticated": "amp-user=yes" } };
 		const logger = { log: () => {} };
@@ -313,14 +324,30 @@ describe("contentSecurityPolicy", () => {
 		const nonce = /'nonce-(?<nonce>[^']+)'/u.exec(
 			reviewed.headers.get("Content-Security-Policy") ?? "",
 		)?.groups?.nonce;
+		const head = await app.request("/", { ...portal, method: "HEAD" }, { framework });
 
 		expect(html).toBe(
 			`<html><head><title>x</title><script nonce="${nonce}" data-amp-portal-review src="https://ampcode.com/api/app-kit/v1/portal-review.js" defer></script></head><body></body></html>`,
 		);
-		await expect((await app.request("/", undefined, { framework })).text()).resolves.not.toContain(
-			"portal-review",
-		);
-		await expect((await production("/", portal)).text()).resolves.not.toContain("portal-review");
+
+		// Why: the script changes the bytes, so the length and the ETag of the page no longer match them.
+		for (const response of [reviewed, head]) {
+			expect([response.headers.get("Content-Length"), response.headers.get("ETag")]).toStrictEqual([
+				null,
+				null,
+			]);
+		}
+
+		const untouched = [
+			await app.request("/", undefined, { framework }),
+			// Why: the policy of the response does not trust the nonce of the script.
+			await app.request("/?Content-Security-Policy=script-src%20'self'", portal, { framework }),
+			await app.request("/?X-Amp-Review-Widget=off", portal, { framework }),
+			await production("/", portal),
+		];
+		for (const response of untouched) {
+			await expect(response.text()).resolves.toBe(page);
+		}
 	});
 
 	it("sets no CSP on a response that is not HTML", async () => {

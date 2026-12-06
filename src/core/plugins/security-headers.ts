@@ -180,23 +180,31 @@ async function withPortalReview({
 	nonce: string;
 }): Promise<void> {
 	await hooked;
-	const response = context.res;
+	const { headers, body } = context.res;
 	if (
-		response.body == null ||
 		context.get("staticDocument") != null ||
 		context.get("documentScriptHashes") != null ||
-		!(response.headers.get("Content-Type")?.startsWith("text/html") ?? false) ||
-		response.headers.has("Content-Encoding") ||
-		response.headers.has("Content-Range")
+		!(headers.get("Content-Type")?.startsWith("text/html") ?? false) ||
+		headers.has("Content-Encoding") ||
+		headers.has("Content-Range") ||
+		// Why: the policy of the response does not have the nonce, so it would block the script.
+		headers.has("Content-Security-Policy") ||
+		// Why: the portal's own opt-out of the widget for one response.
+		headers.get("X-Amp-Review-Widget")?.toLowerCase() === "off"
 	) {
 		return;
 	}
-	const script = `<script nonce="${nonce}" data-amp-portal-review src="${AMP_PORTAL_REVIEW_URL}" defer></script>`;
-	replaceResponse(
-		context,
-		new Response(injectBeforeHeadEnd(response.body, encoder.encode(script)), response),
-	);
-	writableHeaders(context).delete("Content-Length");
+	if (body != null) {
+		const script = `<script nonce="${nonce}" data-amp-portal-review src="${AMP_PORTAL_REVIEW_URL}" defer></script>`;
+		replaceResponse(
+			context,
+			new Response(injectBeforeHeadEnd(body, encoder.encode(script)), context.res),
+		);
+	}
+	// Why for HEAD too: it gets the headers that GET gets. The script changes the length and the bytes.
+	const writable = writableHeaders(context);
+	writable.delete("Content-Length");
+	writable.delete("ETag");
 }
 
 /**
