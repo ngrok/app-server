@@ -89,7 +89,7 @@
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
-    "@vercel/nft": "1.11.18"
+    "@vercel/nft": "1.11.20"
   },
   "devDependencies": {
     "@changesets/changelog-github": "2.0.1",
@@ -97,14 +97,14 @@
     "@fixture/cjs-greeting": "link:test/fixtures/cjs-greeting",
     "@react-router/dev": "8.5.3",
     "@react-router/serve": "8.5.3",
-    "@tanstack/react-router": "1.170.46",
-    "@tanstack/react-start": "1.170.0",
+    "@tanstack/react-router": "1.171.0",
+    "@tanstack/react-start": "1.170.1",
     "@types/node": "26.6.11",
     "@vitejs/plugin-react": "6.3.1",
     "happy-dom": "20.14.6",
     "hono": "4.13.23",
-    "oxfmt": "0.81.0",
-    "oxlint": "1.96.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "playwright": "1.65.2",
     "react": "19.3.1",
