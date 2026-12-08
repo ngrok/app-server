@@ -165,7 +165,7 @@ describe("runtime", () => {
 			events.map((event) => event.side === "server" && [event.source, event.route, event.message]),
 		).toStrictEqual([
 			["framework", "/api/:name", "db down"],
-			["framework", "/api/:name", "A non-Error value was thrown: null"],
+			["framework", "/api/:name", ""],
 		]);
 		expect(events[0]?.side === "server" && events[0].error).toBe(thrown);
 		expect(handled[0]).toBe(thrown);

@@ -372,11 +372,11 @@ describe("createServer", () => {
 	});
 
 	it.each([
-		["a string", "boom"],
-		["null", null],
+		["a string", "boom", "boom"],
+		["null", null, ""],
 	])(
 		"logs %s that a route throws, answers 500, and still writes the access line",
-		async (_, thrown) => {
+		async (_, thrown, message) => {
 			const { request, lines } = await testServer({
 				plugins: [accessLog()],
 				routes: (app) => {
@@ -396,7 +396,8 @@ describe("createServer", () => {
 					level: "error",
 					message: "unhandled error",
 					attributes: expect.objectContaining({
-						"error.message": `A non-Error value was thrown: ${String(thrown)}`,
+						"error.message": message,
+						"error.cause": thrown,
 					}),
 				},
 				{
@@ -1357,8 +1358,8 @@ describe("the pipeline", () => {
 	};
 
 	const thrown: [what: string, value: unknown, message: string][] = [
-		["a string", "boom", "A non-Error value was thrown: boom"],
-		["null", null, "A non-Error value was thrown: null"],
+		["a string", "boom", "boom"],
+		["null", null, ""],
 		["an Error", new Error("bang"), "bang"],
 	];
 
@@ -1429,7 +1430,7 @@ describe("the pipeline", () => {
 
 	it.each([
 		["an Error", new Error("down"), "down"],
-		["a string", "down", "A non-Error value was thrown: down"],
+		["a string", "down", "down"],
 	])(
 		"answers %s that a plugin throws with the app's onError, and logs no error",
 		async (_, value, message) => {
@@ -1975,7 +1976,7 @@ describe("the pipeline", () => {
 					}) ?? {},
 				answer: [500, "Internal Server Error"],
 				logged: [
-					["unhandled error", "A non-Error value was thrown: boom"],
+					["unhandled error", "boom"],
 					["request", 500],
 				],
 			},
@@ -1988,7 +1989,7 @@ describe("the pipeline", () => {
 					}) ?? {},
 				answer: [500, "Internal Server Error"],
 				logged: [
-					["unhandled error", "A non-Error value was thrown: null"],
+					["unhandled error", ""],
 					["request", 500],
 				],
 			},
@@ -2141,7 +2142,7 @@ describe("the pipeline", () => {
 			"request 308": 5,
 			"request 404": 1,
 			"request 500": 2,
-			"unhandled error A non-Error value was thrown: boom": 1,
+			"unhandled error boom": 1,
 			"unhandled error bang": 1,
 		});
 
