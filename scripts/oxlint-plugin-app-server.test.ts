@@ -1,46 +1,62 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const pluginPath = join(import.meta.dirname, "oxlint-plugin-app-server.js");
 const oxlintPath = join(import.meta.dirname, "..", "node_modules", ".bin", "oxlint");
 
-let rootDirectory = "";
-
-beforeEach(() => {
-	rootDirectory = mkdtempSync(join(tmpdir(), "app-server-oxlint-plugin-"));
-	return () => {
-		rmSync(rootDirectory, { recursive: true, force: true });
-	};
-});
-
 type Fixture = { rule: string; source: string; fileName?: string };
+type Run = { status: number; stdout: string; stderr: string };
 
-/** Writes one fixture and a config with one plugin rule on. */
-function writeFixture({ rule, source, fileName = "a.ts" }: Fixture): void {
-	writeFileSync(
-		join(rootDirectory, ".oxlintrc.json"),
-		JSON.stringify({
-			jsPlugins: [pluginPath],
-			categories: {},
-			rules: { [`app-server/${rule}`]: "error" },
-		}),
-	);
-	writeFileSync(join(rootDirectory, fileName), source);
+/**
+ * Writes one fixture and a config with one plugin rule on into a new directory, and runs oxlint there with `args`.
+ * Each call has its own directory, so concurrent tests do not share files.
+ */
+async function runOxlint(
+	{ rule, source, fileName = "a.ts" }: Fixture,
+	args: string[],
+): Promise<Run & { fixed: string }> {
+	const directory = await mkdtemp(join(tmpdir(), "app-server-oxlint-plugin-"));
+	try {
+		await writeFile(
+			join(directory, ".oxlintrc.json"),
+			JSON.stringify({
+				jsPlugins: [pluginPath],
+				categories: {},
+				rules: { [`app-server/${rule}`]: "error" },
+			}),
+		);
+		await writeFile(join(directory, fileName), source);
+		const run = await new Promise<Run>((resolve, reject) => {
+			execFile(
+				oxlintPath,
+				[...args, fileName],
+				{ cwd: directory, encoding: "utf8" },
+				(error, stdout, stderr) => {
+					if (error == null) {
+						resolve({ status: 0, stdout, stderr });
+						return;
+					}
+					// Why: oxlint exits with a number when it reports a diagnostic, which is not a failure here.
+					if (typeof error.code !== "number") {
+						reject(new Error("oxlint did not run", { cause: error }));
+						return;
+					}
+					resolve({ status: error.code, stdout, stderr });
+				},
+			);
+		});
+		return { ...run, fixed: await readFile(join(directory, fileName), "utf8") };
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 }
 
 /** Lints one fixture with one plugin rule on, and returns the rule IDs that oxlint reports. */
-function lint({ rule, source, fileName = "a.ts" }: Fixture): string[] {
-	writeFixture({ rule, source, fileName });
-	const result = spawnSync(oxlintPath, ["--format=unix", fileName], {
-		cwd: rootDirectory,
-		encoding: "utf8",
-	});
-	if (result.error != null) {
-		throw result.error;
-	}
+async function lint(fixture: Fixture): Promise<string[]> {
+	const result = await runOxlint(fixture, ["--format=unix"]);
 	const ruleIds = Array.from(
 		result.stdout.matchAll(/\[Error\/app-server\((?<id>[a-z-]+)\)\]/gu),
 		(match) => match.groups?.id ?? "",
@@ -53,13 +69,11 @@ function lint({ rule, source, fileName = "a.ts" }: Fixture): string[] {
 }
 
 /** Runs `oxlint --fix` on one fixture with one plugin rule on, and returns the fixed source. */
-function fix({ rule, source }: { rule: string; source: string }): string {
-	writeFixture({ rule, source });
-	spawnSync(oxlintPath, ["--fix", "a.ts"], { cwd: rootDirectory, encoding: "utf8" });
-	return readFileSync(join(rootDirectory, "a.ts"), "utf8");
+async function fix(fixture: { rule: string; source: string }): Promise<string> {
+	return (await runOxlint(fixture, ["--fix"])).fixed;
 }
 
-describe.each([
+describe.concurrent.each([
 	{
 		rule: "prefer-null-check",
 		invalid: ["if (value === undefined) {}", "if (undefined !== value) {}"],
@@ -191,16 +205,16 @@ describe.each([
 		valid: ["afterEach(() => { server.close(); });"],
 	},
 ])("$rule", ({ rule, invalid, valid }) => {
-	it.each(invalid)("reports %s", (source) => {
-		expect(lint({ rule, source })).toStrictEqual([rule]);
+	it.each(invalid)("reports %s", async (source) => {
+		await expect(lint({ rule, source })).resolves.toStrictEqual([rule]);
 	});
 
-	it.each(valid)("allows %s", (source) => {
-		expect(lint({ rule, source })).toStrictEqual([]);
+	it.each(valid)("allows %s", async (source) => {
+		await expect(lint({ rule, source })).resolves.toStrictEqual([]);
 	});
 });
 
-describe.each([
+describe.concurrent.each([
 	{
 		name: "a list with the marker",
 		source: "const a = 1;\nconst b = 2;\nexport {\n\t//,\n\ta,\n\tb,\n};\n",
@@ -215,23 +229,25 @@ describe.each([
 		source: `export { ${Array.from({ length: 8 }, (_, index) => `exportedNameNumber${index}`).join(", ")} } from "./names.js";\n`,
 	},
 ])("multiline-exports allows $name", ({ source }) => {
-	it("reports nothing", () => {
-		expect(lint({ rule: "multiline-exports", source })).toStrictEqual([]);
+	it("reports nothing", async () => {
+		await expect(lint({ rule: "multiline-exports", source })).resolves.toStrictEqual([]);
 	});
 });
 
-describe("multiline-exports", () => {
-	it("reports a list with a block comment, but does not fix it", () => {
+describe.concurrent("multiline-exports", () => {
+	it("reports a list with a block comment, but does not fix it", async () => {
 		const source = "const a = 1;\nconst b = 2;\nexport { a, /* keep */ b };\n";
 
-		expect(lint({ rule: "multiline-exports", source })).toStrictEqual(["multiline-exports"]);
-		expect(fix({ rule: "multiline-exports", source })).toBe(source);
+		await expect(lint({ rule: "multiline-exports", source })).resolves.toStrictEqual([
+			"multiline-exports",
+		]);
+		await expect(fix({ rule: "multiline-exports", source })).resolves.toBe(source);
 	});
 
-	it("expands a short export list and adds the `//,` marker", () => {
+	it("expands a short export list and adds the `//,` marker", async () => {
 		const source = "const a = 1;\nconst b = 2;\nexport { a, b };\n";
 
-		expect(fix({ rule: "multiline-exports", source })).toBe(
+		await expect(fix({ rule: "multiline-exports", source })).resolves.toBe(
 			"const a = 1;\nconst b = 2;\nexport {\n\t//,\n\ta,\n\tb,\n};\n",
 		);
 	});
