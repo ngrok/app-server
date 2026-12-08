@@ -1477,6 +1477,96 @@ describe("appServer in a server build", () => {
 		]);
 	});
 
+	it("copies each module that CommonJS code loads through a directory `main`, `module.require()`, or an extensionless file", async () => {
+		const { values, server } = await buildAlone(
+			{
+				...ogPackage,
+				"node_modules/og/package.json": JSON.stringify({
+					name: "og",
+					type: "module",
+					exports: { ".": { node: "./dist/node.js", default: "./dist/edge.js" } },
+					dependencies: { legacy: "1.0.0" },
+				}),
+				"node_modules/og/dist/node.js": [
+					'import { readFileSync } from "node:fs";',
+					'import legacy from "legacy";',
+					"export const word = async () =>",
+					'\treadFileSync(new URL("./word.txt", import.meta.url), "utf8") + " " + legacy;',
+				].join("\n"),
+				...commonJsPackage("legacy", "", { main: "lib" }),
+				// Why: Node takes `lib/index.js`, and does not follow the `main` of `lib/package.json`.
+				"node_modules/legacy/lib/package.json": JSON.stringify({ main: "../other.js" }),
+				"node_modules/legacy/other.js": 'module.exports = "other";',
+				"node_modules/legacy/lib/index.js":
+					'module.exports = module.require("./helper") + require("../bin/tool");',
+				"node_modules/legacy/lib/helper.js": 'module.exports = "legacy ";',
+				"node_modules/legacy/bin/tool": 'module.exports = require("./tool-helper.js");',
+				"node_modules/legacy/bin/tool-helper.js": 'module.exports = "tool";',
+			},
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file legacy tool"]);
+		expect(filesUnder(join(server, "node_modules/legacy"))).toStrictEqual([
+			"bin/tool",
+			"bin/tool-helper.js",
+			"lib/helper.js",
+			"lib/index.js",
+			"lib/package.json",
+			"package.json",
+		]);
+	});
+
+	it.each([
+		{
+			name: '`new URL()` with `import.meta["url"]`',
+			code: 'readFileSync(new URL("./extra.txt", import.meta["url"]), "utf8")',
+			files: ["dist/extra.js", "dist/extra.txt", "dist/node.js", "dist/word.txt", "package.json"],
+		},
+		{
+			name: "a `createRequire()` that is not named `require`",
+			code: 'createRequire(import.meta.url)("./extra.cjs")',
+			files: [
+				"dist/edge.js",
+				"dist/extra.cjs",
+				"dist/extra.js",
+				"dist/extra.txt",
+				"dist/node.js",
+				"dist/node.js.map",
+				"dist/word.txt",
+				"package.json",
+			],
+		},
+	])("copies the files that a loaded module reads through $name", async ({ code, files }) => {
+		const { values, server } = await buildAlone(
+			{
+				...ogPackage,
+				"node_modules/og/package.json": JSON.stringify({
+					name: "og",
+					type: "module",
+					exports: { ".": { node: "./dist/node.js", default: "./dist/edge.js" } },
+				}),
+				"node_modules/og/dist/node.js": [
+					'import { readFileSync } from "node:fs";',
+					'import { extra } from "./extra.js";',
+					"export const word = async () =>",
+					'\treadFileSync(new URL("./word.txt", import.meta.url), "utf8") + extra();',
+				].join("\n"),
+				"node_modules/og/dist/extra.js": [
+					'import { readFileSync } from "node:fs";',
+					'import { createRequire } from "node:module";',
+					`export const extra = () => ${code};`,
+				].join("\n"),
+				"node_modules/og/dist/extra.txt": "!",
+				"node_modules/og/dist/extra.cjs": 'module.exports = "!";',
+			},
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file!"]);
+		expect(filesUnder(join(server, "node_modules/og"))).toStrictEqual(files);
+	});
+
 	it("removes the files of a package whose ES module reads `__dirname` only when it is defined", async () => {
 		const { values, server } = await buildAlone(
 			{
@@ -1580,7 +1670,7 @@ describe("appServer in a server build", () => {
 		expect(existsSync(join(server, "node_modules/views/partial.html"))).toBe(true);
 	});
 
-	it("copies the dependencies that the TypeScript Bun entry of a package imports", async () => {
+	it("copies the dependencies that the TypeScript Bun entry of a package imports, and each file that an extensionless import can name", async () => {
 		const { values, server } = await buildAlone(
 			{
 				...ogPackage,
@@ -1593,8 +1683,12 @@ describe("appServer in a server build", () => {
 				}),
 				"node_modules/og/dist/bun.ts": [
 					'import bundled from "bundled";',
-					"export const word: () => Promise<string> = async () => bundled;",
+					'import { suffix } from "./helper";',
+					"export const word: () => Promise<string> = async () => bundled + suffix;",
 				].join("\n"),
+				// Why both: Bun and `require()` try the extensions in another order.
+				"node_modules/og/dist/helper.mjs": 'export const suffix = "";',
+				"node_modules/og/dist/helper.json": "{}",
 			},
 			{},
 		);
@@ -1603,6 +1697,13 @@ describe("appServer in a server build", () => {
 		expect(filesUnder(join(server, "node_modules/bundled"))).toStrictEqual([
 			"index.js",
 			"package.json",
+		]);
+		expect(filesUnder(join(server, "node_modules/og/dist"))).toStrictEqual([
+			"bun.ts",
+			"helper.json",
+			"helper.mjs",
+			"node.js",
+			"word.txt",
 		]);
 	});
 

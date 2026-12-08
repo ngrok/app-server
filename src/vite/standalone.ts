@@ -256,13 +256,13 @@ export const RESOLVE_CALL =
 
 /**
  * Removes each file of a package in `copied` that the server build in
- * `serverDirectory` cannot load, as {@link trace} finds it from each module
- * of the build. A package that no traced file is in goes away whole. Each
- * package for which `whole` is true, and each package that it depends on,
- * keeps each file. Why: a native package can load a library through the
+ * `serverDirectory` cannot load, as {@link trace} finds it.
+ *
+ * A package that no traced file is in goes away whole. A package for which
+ * `whole` is true keeps each file, and so does a package that the trace
+ * finds opaque. Each package that such a package depends on keeps each file
+ * too. Why `whole`: a native package can load a library through the
  * system's loader, such as `sharp` loads libvips, and a trace cannot see it.
- * Each package that the trace finds opaque keeps each file too, with each
- * package that it depends on.
  *
  * @example
  * await removeUntraced("/app/build/server", copied, (copy) => isNativePackage(copy.source));
