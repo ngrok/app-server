@@ -1788,6 +1788,161 @@ describe("appServer in a server build", () => {
 			manifest: { exports: { ".": { bun: "./dist/bun.tsx", node: "./dist/node.js" } } },
 			keep: ["dist/unused.txt"],
 		},
+		{
+			name: "a URL whose base is another URL of the module",
+			files: {
+				"dist/extra.js": [
+					'import { readFileSync } from "node:fs";',
+					'const page = new URL("./views/main.html", import.meta.url);',
+					'export const extra = () => readFileSync(new URL("partial.html", page), "utf8");',
+				].join("\n"),
+				"dist/views/main.html": "?",
+				"dist/views/partial.html": "!",
+			},
+			keep: ["dist/views/partial.html"],
+		},
+		{
+			name: "a `createRequire()` in a function that passes it on",
+			files: {
+				"dist/extra.js": [
+					'import { createRequire } from "node:module";',
+					"export function extra() {",
+					"\tconst made = createRequire(import.meta.url);",
+					"\tconst load = made;",
+					'\treturn load("./value.cjs");',
+					"}",
+				].join("\n"),
+				"dist/value.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/value.cjs"],
+		},
+		{
+			name: "a `require` function that another module of the package makes",
+			files: {
+				"dist/extra.js": [
+					'import { r as __require } from "./lib/shim.js";',
+					'export const extra = () => __require("./value.cjs");',
+				].join("\n"),
+				"dist/lib/shim.js": [
+					'import { createRequire } from "node:module";',
+					"var __require = createRequire(import.meta.url);",
+					"export { __require as r };",
+				].join("\n"),
+				"dist/lib/value.cjs": 'module.exports = "!";',
+				"dist/value.cjs": 'module.exports = "?";',
+			},
+			keep: ["dist/lib/value.cjs"],
+		},
+		{
+			name: "a bound `module.require`",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs":
+					'const load = module.require.bind(module);\nmodule.exports = load("./helper.cjs");',
+				"dist/helper.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/helper.cjs"],
+		},
+		{
+			name: "another name for `require.resolve`",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": [
+					"const locate = require.resolve;",
+					'module.exports = require("node:fs").readFileSync(locate("./extra.txt"), "utf8");',
+				].join("\n"),
+				"dist/extra.txt": "!",
+			},
+			keep: ["dist/extra.txt"],
+		},
+		{
+			name: "a path from the working directory",
+			files: {
+				"dist/extra.js": [
+					'import { existsSync } from "node:fs";',
+					'import { join } from "node:path";',
+					'const read = () => existsSync(join(process.cwd(), "node_modules/og/dist/cwd.txt"));',
+					'export const extra = () => (read(), "!");',
+				].join("\n"),
+				"dist/cwd.txt": "",
+			},
+			keep: ["dist/cwd.txt"],
+		},
+		{
+			name: "an `npm:` specifier of Deno",
+			files: {
+				"dist/extra.js": [
+					'export const extra = () => "!";',
+					'export const lazy = () => import("npm:og@1/dist/lazy.js");',
+				].join("\n"),
+				"dist/lazy.js": "export const value = 1;",
+			},
+			keep: ["dist/lazy.js"],
+		},
+		{
+			name: "a CommonJS TypeScript entry of Bun with a type import",
+			files: {
+				"dist/extra.js": 'export const extra = () => "!";',
+				"dist/bun.cts": [
+					'import type { Word } from "./types";',
+					'module.exports = require("node:fs").readFileSync(__dirname + "/unused.txt", "utf8");',
+				].join("\n"),
+				"dist/unused.txt": "",
+			},
+			manifest: { exports: { ".": { bun: "./dist/bun.cts", node: "./dist/node.js" } } },
+			keep: ["dist/unused.txt"],
+		},
+		{
+			name: "a `main` that only Bun loads, beside an index",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./lib");',
+				"dist/lib/package.json": JSON.stringify({ main: "./entry" }),
+				"dist/lib/entry.jsx": 'module.exports = "bun";',
+				"dist/lib/index.js": 'module.exports = "!";',
+			},
+			keep: ["dist/lib/index.js"],
+		},
+		{
+			name: "an export list with an invalid target first",
+			files: {
+				"dist/extra.js": 'import { value } from "og/pick";\nexport const extra = () => value;',
+				"dist/old.js": 'export const value = "?";',
+				"dist/live.js": 'export const value = "!";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./pick": ["./dist/./old.js", "./dist/live.js"],
+				},
+			},
+			keep: ["dist/live.js"],
+		},
+		{
+			name: "an export target with an escape",
+			files: {
+				"dist/extra.js": 'import { value } from "og/space";\nexport const extra = () => value;',
+				"dist/part one.js": 'export const value = "!";',
+				"dist/part%20one.js": 'export const value = "?";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./space": "./dist/part%20one.js",
+				},
+			},
+			keep: ["dist/part one.js"],
+		},
+		{
+			name: "a file beside a directory with an invalid `package.json`",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./feature");',
+				"dist/feature.json": '"!"',
+				"dist/feature/package.json": "{ invalid",
+			},
+			keep: ["dist/feature.json"],
+		},
 	])(
 		"keeps the files that a loaded module reaches through $name",
 		async ({ files, manifest, keep }) => {
@@ -1799,6 +1954,33 @@ describe("appServer in a server build", () => {
 			);
 		},
 	);
+
+	it.each([
+		{
+			name: "`new.target`",
+			code: 'class Failure extends Error { kind = new.target.name; }\nexport const extra = () => "!";',
+		},
+		{
+			name: "an assigned `import.meta.url`",
+			code: 'let base;\nbase = import.meta.url;\nexport const extra = () => (new URL("./extra.js", base), "!");',
+		},
+		{
+			name: "a call of what a CommonJS module exports",
+			code: 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nconst options = {};\nexport const extra = () => require("./factory.cjs")(options);',
+		},
+	])("removes the files of a package whose loaded module uses $name", async ({ code }) => {
+		const { values, server } = await buildAlone(
+			ogWithExtra({
+				"dist/extra.js": code,
+				"dist/factory.cjs": 'module.exports = () => "!";',
+				"dist/unused.txt": "",
+			}),
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file!"]);
+		expect(filesUnder(join(server, "node_modules/og"))).not.toContain("dist/unused.txt");
+	});
 
 	it("copies each file of each copied package when a module of the build loads a computed path", async () => {
 		const { values, server } = await buildAlone(

@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 /**
  * A package name: an optional scope and a name, each with no `/` or `\` and
@@ -303,11 +303,17 @@ export async function removeUntraced(
 	const { trace } = await import("./trace.js");
 	const modules = ownFiles(serverDirectory).filter((file) => /\.[cm]?js$/u.test(file));
 	const { files, opaque } = trace(modules, serverDirectory);
-	for (const path of opaque) {
+	for (const each of opaque) {
+		// Why: the URL of a directory, such as `new URL("./", import.meta.url)`, ends in a separator.
+		const path = resolve(each);
 		const owner = ancestors(path).find((directory) => copied.has(directory));
-		const inside = [...copied.keys()].filter((each) => each.startsWith(path + sep));
+		const inside = [...copied.keys()].filter((copy) => copy.startsWith(path + sep));
 		// Why each package for a module of the build: it can load a file of any copied package.
-		const all = owner == null && inside.length === 0 && modules.includes(path);
+		const all =
+			owner == null &&
+			inside.length === 0 &&
+			path.startsWith(serverDirectory + sep) &&
+			!path.includes(`${sep}node_modules${sep}`);
 		const opaquePackages = owner == null ? inside : [owner];
 		for (const destination of all ? copied.keys() : opaquePackages) {
 			keep(destination);
