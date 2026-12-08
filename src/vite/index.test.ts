@@ -1524,8 +1524,13 @@ describe("appServer in a server build", () => {
 			files: ["dist/extra.js", "dist/extra.txt", "dist/node.js", "dist/word.txt", "package.json"],
 		},
 		{
-			name: "a `createRequire()` that is not named `require`",
+			name: "a `createRequire()` that it calls at once",
 			code: 'createRequire(import.meta.url)("./extra.cjs")',
+			files: ["dist/extra.cjs", "dist/extra.js", "dist/node.js", "dist/word.txt", "package.json"],
+		},
+		{
+			name: "a `createRequire()` that it passes on",
+			code: '((load) => load("./extra.cjs"))(createRequire(import.meta.url))',
 			files: [
 				"dist/edge.js",
 				"dist/extra.cjs",
@@ -1565,6 +1570,254 @@ describe("appServer in a server build", () => {
 
 		expect(values).toStrictEqual(["own file!"]);
 		expect(filesUnder(join(server, "node_modules/og"))).toStrictEqual(files);
+	});
+
+	/** A copy of `og` whose Node entry adds what `dist/extra.js` gives, and that exports each file of `dist`. */
+	const ogWithExtra = (files: Record<string, string>, manifest: Record<string, unknown> = {}) => ({
+		...ogPackage,
+		"node_modules/og/package.json": JSON.stringify({
+			name: "og",
+			type: "module",
+			exports: {
+				".": { node: "./dist/node.js", default: "./dist/edge.js" },
+				"./dist/*": "./dist/*",
+			},
+			...manifest,
+		}),
+		"node_modules/og/dist/node.js": [
+			'import { readFileSync } from "node:fs";',
+			'import { extra } from "./extra.js";',
+			"export const word = async () =>",
+			'\treadFileSync(new URL("./word.txt", import.meta.url), "utf8") + (await extra());',
+		].join("\n"),
+		...Object.fromEntries(
+			Object.entries(files).map(([path, text]) => [`node_modules/og/${path}`, text]),
+		),
+	});
+
+	/** The `dist/extra.js` of a case whose CommonJS code is in `dist/extra.cjs`. */
+	const fromCommonJs = {
+		"dist/extra.js": 'import value from "./extra.cjs";\nexport const extra = () => value;',
+	};
+
+	it.each([
+		{
+			name: "a name that holds `import.meta.url`",
+			files: {
+				"dist/extra.js": [
+					'import { readFileSync } from "node:fs";',
+					"const here = import.meta.url;",
+					'export const extra = () => readFileSync(new URL("./extra.txt", here), "utf8");',
+				].join("\n"),
+				"dist/extra.txt": "!",
+			},
+			keep: ["dist/extra.txt"],
+		},
+		{
+			name: "another name for `require` in CommonJS",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'const load = require;\nmodule.exports = load("./helper.cjs");',
+				"dist/helper.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/helper.cjs"],
+		},
+		{
+			name: "a directory beside a file that only Bun loads",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./impl");',
+				"dist/impl.ts": 'export default "bun";',
+				"dist/impl/index.js": 'module.exports = "!";',
+				"dist/impl/package.json": "{}",
+			},
+			keep: ["dist/impl.ts", "dist/impl/index.js"],
+		},
+		{
+			name: "a directory path with a trailing slash",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./plugin/");',
+				"dist/plugin.js": 'module.exports = "?";',
+				"dist/plugin/index.js": 'module.exports = "!";',
+				"dist/plugin/package.json": "{}",
+			},
+			keep: ["dist/plugin/index.js"],
+		},
+		{
+			name: "a nested `package.json` with a byte order mark",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./lib/helper.js");',
+				"dist/lib/package.json": '\uFEFF{"type":"commonjs"}',
+				"dist/lib/helper.js": 'module.exports = "!";',
+			},
+			keep: ["dist/lib/helper.js"],
+		},
+		{
+			name: "a CommonJS file with an extension that Node does not know",
+			files: {
+				"dist/extra.js": [
+					'import { createRequire } from "node:module";',
+					"const require = createRequire(import.meta.url);",
+					'export const extra = () => require("./worker.custom");',
+				].join("\n"),
+				"dist/worker.custom":
+					'module.exports = require("node:fs").readFileSync(__dirname + "/data.txt", "utf8");',
+				"dist/data.txt": "!",
+			},
+			keep: ["dist/data.txt"],
+		},
+		{
+			name: "a `createRequire()` with another base",
+			files: {
+				"dist/extra.js": [
+					'import { createRequire } from "node:module";',
+					'const require = createRequire(new URL("./plugins/index.js", import.meta.url));',
+					'export const extra = () => require("./impl.cjs");',
+				].join("\n"),
+				"dist/impl.cjs": 'module.exports = "?";',
+				"dist/plugins/impl.cjs": 'module.exports = "!";',
+				"dist/plugins/index.js": "",
+			},
+			keep: ["dist/plugins/impl.cjs"],
+		},
+		{
+			name: "`register()` with a `parentURL`",
+			files: {
+				"dist/extra.js": [
+					'import { register } from "node:module";',
+					'register("./hook.mjs", { parentURL: import.meta.url });',
+					'export const extra = () => "!";',
+				].join("\n"),
+				"dist/hook.mjs":
+					"export const resolve = (specifier, context, next) => next(specifier, context);",
+			},
+			keep: ["dist/hook.mjs"],
+		},
+		{
+			name: "a worker in an extensionless file",
+			files: {
+				"dist/extra.js": [
+					'import { Worker } from "node:worker_threads";',
+					"export const extra = () =>",
+					'\tnew Promise((resolve) => new Worker(new URL("./runner", import.meta.url), { execArgv: [] }).once("message", resolve));',
+				].join("\n"),
+				"dist/runner": [
+					'import { parentPort } from "node:worker_threads";',
+					'import { value } from "./runner-helper.mjs";',
+					"parentPort.postMessage(value);",
+				].join("\n"),
+				"dist/runner-helper.mjs": 'export const value = "!";',
+			},
+			keep: ["dist/runner", "dist/runner-helper.mjs"],
+		},
+		{
+			name: "a file URL with a host",
+			files: {
+				"dist/extra.js":
+					'export const extra = () => (new URL("file://share/a.txt", import.meta.url).host === "share" ? "!" : "?");',
+				"dist/unused.txt": "",
+			},
+			keep: ["dist/unused.txt"],
+		},
+		{
+			name: "an `imports` list with a URL first",
+			files: {
+				"dist/extra.js": 'import { value } from "#helper";\nexport const extra = () => value;',
+				"dist/helper.js": 'export const value = "!";',
+			},
+			manifest: {
+				imports: { "#helper": ["https://example.invalid/helper.js", "./dist/helper.js"] },
+			},
+			keep: ["dist/helper.js"],
+		},
+		{
+			name: "an export whose exact target has a `*`",
+			files: {
+				"dist/extra.js": 'import { value } from "og/literal";\nexport const extra = () => value;',
+				"dist/file*.mjs": 'export const value = "!";',
+				"dist/file.mjs": 'export const value = "?";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./literal": "./dist/file*.mjs",
+				},
+			},
+			keep: ["dist/file*.mjs"],
+		},
+		{
+			name: "the export conditions that Bun and Deno enable",
+			files: {
+				"dist/extra.js": 'import { value } from "og/cond";\nexport const extra = () => value;',
+				"dist/bun.js": 'export const value = "bun";',
+				"dist/deno.js": 'export const value = "deno";',
+				"dist/fallback.js": 'export const value = "!";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./cond": {
+						bun: { "node-addons": "./dist/bun.js", default: "./dist/fallback.js" },
+						deno: { "module-sync": "./dist/deno.js", default: "./dist/fallback.js" },
+						default: "./dist/fallback.js",
+					},
+				},
+			},
+			keep: ["dist/bun.js", "dist/deno.js"],
+		},
+		{
+			name: "a TypeScript `import … = require()` of the Bun entry",
+			files: {
+				"dist/extra.js": 'export const extra = () => "!";',
+				"dist/bun.ts": 'import word = require("./bun-helper.cjs");\nexport { word };',
+				"dist/bun-helper.cjs": 'module.exports = async () => "bun";',
+			},
+			manifest: { exports: { ".": { bun: "./dist/bun.ts", node: "./dist/node.js" } } },
+			keep: ["dist/bun-helper.cjs"],
+		},
+		{
+			name: "JSX in the Bun entry, which imports a runtime that it does not name",
+			files: {
+				"dist/extra.js": 'export const extra = () => "!";',
+				"dist/bun.tsx":
+					"/** @jsxImportSource jsx-runtime */\nexport const word = async () => <span />;",
+				"dist/unused.txt": "",
+			},
+			manifest: { exports: { ".": { bun: "./dist/bun.tsx", node: "./dist/node.js" } } },
+			keep: ["dist/unused.txt"],
+		},
+	])(
+		"keeps the files that a loaded module reaches through $name",
+		async ({ files, manifest, keep }) => {
+			const { values, server } = await buildAlone(ogWithExtra(files, manifest), {});
+
+			expect(values).toStrictEqual(["own file!"]);
+			expect(filesUnder(join(server, "node_modules/og"))).toStrictEqual(
+				expect.arrayContaining(keep),
+			);
+		},
+	);
+
+	it("copies each file of each copied package when a module of the build loads a computed path", async () => {
+		const { values, server } = await buildAlone(
+			{
+				...ogWithExtra({
+					"dist/extra.js": 'export const extra = () => "!";',
+					"dist/fr.js": 'export const value = "fr";',
+				}),
+				"entry.js": [
+					'import { word } from "og";',
+					'const locale = process.env.APP_SERVER_TEST_LOCALE ?? "fr";',
+					'export const values = [await word(), (await import("og/dist/" + locale + ".js")).value];',
+				].join("\n"),
+			},
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file!", "fr"]);
+		expect(existsSync(join(server, "node_modules/og/dist/fr.js"))).toBe(true);
 	});
 
 	it("removes the files of a package whose ES module reads `__dirname` only when it is defined", async () => {

@@ -550,9 +550,9 @@ async function checkLoadedModules(): Promise<void> {
 	);
 	assert.ok(specifiers.includes(plugin), "the script records each specifier");
 	assert.deepEqual(
-		specifiers.filter((specifier) => /(?:^|\/)trace-[\w-]+\.js$/u.test(specifier)),
+		specifiers.filter((specifier) => specifier === "vite"),
 		[],
-		"the import of the Vite plugin does not load the tracer, which only a build that removes files uses",
+		"the import of the Vite plugin does not load Vite's parser, which only the tracer of a build uses",
 	);
 
 	// Why the React Router app: its build holds its own copy of the server, as each build from the

@@ -235,6 +235,15 @@ function ownFiles(directory: string): string[] {
 	});
 }
 
+/** `path` and each directory above it. */
+function ancestors(path: string): string[] {
+	const paths = [path];
+	while (dirname(paths.at(-1) ?? path) !== paths.at(-1)) {
+		paths.push(dirname(paths.at(-1) ?? path));
+	}
+	return paths;
+}
+
 /** Removes each empty directory in `directory`, and `directory` when it is then empty. */
 function removeEmptyDirectories(directory: string): void {
 	for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -260,8 +269,9 @@ export const RESOLVE_CALL =
  *
  * A package that no traced file is in goes away whole. A package for which
  * `whole` is true keeps each file, and so does a package that the trace
- * finds opaque. Each package that such a package depends on keeps each file
- * too. Why `whole`: a native package can load a library through the
+ * finds opaque, or that is in an opaque directory. Each copied package keeps
+ * each file when a module of the build is opaque. Each package that such a
+ * package depends on keeps each file too. Why `whole`: a native package can load a library through the
  * system's loader, such as `sharp` loads libvips, and a trace cannot see it.
  *
  * @example
@@ -294,11 +304,13 @@ export async function removeUntraced(
 	const modules = ownFiles(serverDirectory).filter((file) => /\.[cm]?js$/u.test(file));
 	const { files, opaque } = trace(modules, serverDirectory);
 	for (const path of opaque) {
-		for (let directory = path; directory !== dirname(directory); directory = dirname(directory)) {
-			if (copied.has(directory)) {
-				keep(directory);
-				break;
-			}
+		const owner = ancestors(path).find((directory) => copied.has(directory));
+		const inside = [...copied.keys()].filter((each) => each.startsWith(path + sep));
+		// Why each package for a module of the build: it can load a file of any copied package.
+		const all = owner == null && inside.length === 0 && modules.includes(path);
+		const opaquePackages = owner == null ? inside : [owner];
+		for (const destination of all ? copied.keys() : opaquePackages) {
+			keep(destination);
 		}
 	}
 	for (const destination of [...copied.keys()].filter(
