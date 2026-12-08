@@ -325,8 +325,10 @@ describe("the README and the code", () => {
 	});
 
 	it("states the Hono versions of the peer range", () => {
-		const floor = /^\^(?<version>[\d.]+)$/u.exec(packageJson.peerDependencies.hono)?.groups
-			?.version;
+		// Why the `||` part: the range can add each later major, and the README states only the floor.
+		const floor = /^\^(?<version>[\d.]+)(?: \|\| \^[\d.]+)*$/u.exec(
+			packageJson.peerDependencies.hono,
+		)?.groups?.version;
 
 		expect(section(readme, "Requirements")).toContain(`- Hono ${floor}+\n`);
 	});

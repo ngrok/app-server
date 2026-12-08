@@ -184,12 +184,13 @@ type Attributes = Readonly<Record<string, unknown>>;
 
 /**
  * A thrown value as an `Error`, so a log line gives it the `error.*` fields.
- * Hono sends only an `Error` to `onError`, and rethrows any other value.
+ * Why this shape: Hono 5 wraps a value that is not an `Error` in the same way
+ * before it calls `onError`, so a plugin and a route give the same fields.
  */
 export function asError(error: unknown): Error {
 	return error instanceof Error
 		? error
-		: new Error(`A non-Error value was thrown: ${String(error)}`, { cause: error });
+		: new Error(typeof error === "string" ? error : undefined, { cause: error });
 }
 
 /**
