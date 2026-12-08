@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 /**
  * A package name: an optional scope and a name, each with no `/` or `\` and
@@ -313,7 +313,8 @@ export async function removeUntraced(
 			owner == null &&
 			inside.length === 0 &&
 			path.startsWith(serverDirectory + sep) &&
-			!path.includes(`${sep}node_modules${sep}`);
+			// Why relative: the build itself can be in a `node_modules`.
+			!relative(serverDirectory, path).split(sep).includes("node_modules");
 		const opaquePackages = owner == null ? inside : [owner];
 		for (const destination of all ? copied.keys() : opaquePackages) {
 			keep(destination);

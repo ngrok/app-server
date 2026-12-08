@@ -21,9 +21,21 @@ const RUNTIME_CONDITIONS = [
 /**
  * The extensions that Bun and Deno try after a path, and an index file. Why
  * TypeScript: Bun also tries it, in another order, so the trace keeps each
- * file that a path can name.
+ * file that a path can name. Why `.wasm`: Deno tries it for `require()`.
  */
-const EXTENSIONS = [".js", ".json", ".node", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"];
+const EXTENSIONS = [
+	".js",
+	".json",
+	".node",
+	".mjs",
+	".cjs",
+	".ts",
+	".tsx",
+	".jsx",
+	".mts",
+	".cts",
+	".wasm",
+];
 
 /** The extensions that Node tries. Why apart: a file that only Bun loads does not stop the search of Node. */
 const NODE_EXTENSIONS = [".js", ".json", ".node"];
@@ -62,8 +74,8 @@ type References = {
 	 * bases between, as in `new URL(url, new URL(base, import.meta.url))`.
 	 */
 	assets: string[][];
-	/** The paths that the module joins to `process.cwd()`. */
-	cwd: string[];
+	/** The parts of each path that the module gives from the working directory. */
+	cwd: string[][];
 	/** Whether the module reads a file whose path the tracer cannot find. */
 	opaque: boolean;
 	/** Whether the module resolves from a directory that it names at run time, so each package can hold the file. */
@@ -126,13 +138,13 @@ const SAFE_META = new Set(["main", "env", "hot"]);
 const SAFE_REQUIRE = new Set(["resolve", "main", "cache", "extensions"]);
 
 /** The members of `module` in CommonJS that name its location. */
-const MODULE_LOCATION = new Set(["path", "paths", "filename"]);
+const MODULE_LOCATION = new Set(["path", "paths", "filename", "id"]);
 
 /** A name that a bundler gives a `require` function, such as `__require` or `__require2`. */
 const REQUIRE_NAME = /^_*require\d*$/u;
 
-/** The functions of `node:module` and `node:url` that the trace follows, by local name. */
-const KNOWN_IMPORTS = new Set(["createRequire", "register", "fileURLToPath"]);
+/** The functions of `node:module`, `node:url`, and `node:path` that the trace follows, by local name. */
+const KNOWN_IMPORTS = new Set(["createRequire", "register", "fileURLToPath", "join", "resolve"]);
 
 /**
  * Whether the module `file` runs as CommonJS, as Node decides. Why the other
@@ -150,6 +162,23 @@ function isCommonJs(
 		return false;
 	}
 	return !(/\.[jt]sx?$/u.test(file) && type === "module");
+}
+
+/** Whether `program` has an import or an export that stays after TypeScript erases its types. */
+function hasRuntimeModuleSyntax(program: ESTree.Program): boolean {
+	return program.body.some((node) => {
+		if (node.type === "ImportDeclaration") {
+			const { specifiers } = node;
+			const types =
+				specifiers.length > 0 &&
+				specifiers.every((each) => each.type === "ImportSpecifier" && each.importKind === "type");
+			return node.importKind !== "type" && !types;
+		}
+		if (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") {
+			return node.exportKind !== "type";
+		}
+		return node.type === "ExportDefaultDeclaration";
+	});
 }
 
 /** The name of the function that `callee` calls, through the local names in `aliases`. */
@@ -198,36 +227,46 @@ function chainOf(
 /**
  * The local names in `program` that hold a `require` function from
  * `createRequire()`, the names of functions that return one, the URLs that
- * names hold, the names that an import binds to a `require` function, and
- * the local names of {@link KNOWN_IMPORTS}.
+ * names hold, the names that hold different URLs, the names that an import
+ * binds to a `require` function, and the local names of {@link KNOWN_IMPORTS}.
  */
-function bindingsOf(program: ESTree.Program, code: string) {
+function bindingsOf(program: ESTree.Program) {
 	const aliases = new Map<string, string>();
 	const requires = new Set<string>();
 	const getters = new Set<string>();
 	const urls = new Map<string, readonly string[]>();
+	const ambiguous = new Set<string>();
 	const shims = new Set<string>();
 	/** The source ranges that bind the result of a `createRequire()` to one of the names. */
 	const ranges: [number, number][] = [];
-	/** The source ranges of the functions that return a `require` function. */
-	const functions: [number, number][] = [];
-	/** The source ranges of the values that those functions return or store. */
+	/** The source ranges of the values that the getters return or store. */
 	const returns: [number, number][] = [];
 	const exports = new Set<ESTree.Node>();
+	const declarations: ESTree.Function[] = [];
+	const creates: ESTree.Node[] = [];
 	const bind = (name: string, value: ESTree.Node) => {
 		const chain = chainOf(value, urls);
 		if (isCreate(value, aliases)) {
 			requires.add(name);
 			ranges.push([value.start, value.end]);
-		} else if (chain != null) {
-			urls.set(name, chain);
+		} else if (chain != null && !ambiguous.has(name)) {
+			const known = urls.get(name);
+			// Why: the trace does not know which binding of the name a use reads.
+			if (known != null && JSON.stringify(known) !== JSON.stringify(chain)) {
+				urls.delete(name);
+				ambiguous.add(name);
+			} else {
+				urls.set(name, chain);
+			}
 		}
 	};
 	new Visitor({
-		ExportSpecifier: ({ local }) => {
+		ExportSpecifier: ({ local, exported }) => {
 			// Why: a bundler exports its `require` function, and the chunk that imports it names it `__require`.
-			if (local.type === "Identifier") {
-				exports.add(local);
+			for (const each of [local, exported]) {
+				if (each.type === "Identifier") {
+					exports.add(each);
+				}
 			}
 		},
 		ImportSpecifier: ({ imported, local }) => {
@@ -248,32 +287,65 @@ function bindingsOf(program: ESTree.Program, code: string) {
 			if (left.type === "Identifier") {
 				bind(left.name, right);
 			}
-			// Why: the getter of Rolldown replaces itself, as in `__require = () => require`.
-			if (
-				left.type === "Identifier" &&
-				getters.has(left.name) &&
-				within(right, functions) &&
-				right.type === "ArrowFunctionExpression" &&
-				right.body.type !== "BlockStatement"
-			) {
-				returns.push([right.body.start, right.body.end]);
-			}
 		},
 		FunctionDeclaration: (node) => {
-			// Why the text: such a function binds the result inside, and returns or stores it.
-			if (node.id != null && code.slice(node.start, node.end).includes("createRequire")) {
-				getters.add(node.id.name);
-				functions.push([node.start, node.end]);
-			}
+			declarations.push(node);
 		},
-		// Why only the value: the function can also pass the `require` function on, and that use is opaque.
-		ReturnStatement: ({ argument }) => {
-			if (argument != null && within(argument, functions)) {
-				returns.push([argument.start, argument.end]);
+		CallExpression: (node) => {
+			if (isCreate(node, aliases)) {
+				creates.push(node);
 			}
 		},
 	}).visit(program);
-	return { aliases, requires, getters, urls, shims, ranges, returns, exports };
+	// Why the call: a minifier renames `createRequire`, as in `function t(){let n=e(import.meta.url);return t=()=>n,n}`.
+	const functions: [number, number][] = [];
+	for (const { id, start, end } of declarations) {
+		if (id != null && creates.some((call) => call.start >= start && call.end <= end)) {
+			getters.add(id.name);
+			functions.push([start, end]);
+		}
+	}
+	/** Exempts `node` when it is a name of a `require` function that a getter returns or stores. */
+	const exempt = (node: ESTree.Node) => {
+		const value = unwrap(node);
+		if (value.type === "Identifier" && requires.has(value.name)) {
+			returns.push([value.start, value.end]);
+		}
+	};
+	new Visitor({
+		// Why only a name: the function can also pass the `require` function on, and that use is opaque.
+		ReturnStatement: ({ argument }) => {
+			const value = argument == null ? undefined : unwrap(argument);
+			if (value != null && within(value, functions)) {
+				exempt(value.type === "SequenceExpression" ? (value.expressions.at(-1) ?? value) : value);
+			}
+		},
+		// Why: the getter of Rolldown replaces itself, as in `__require = () => require`.
+		AssignmentExpression: ({ left, right }) => {
+			if (
+				left.type === "Identifier" &&
+				getters.has(left.name) &&
+				right.type === "ArrowFunctionExpression" &&
+				right.body.type !== "BlockStatement"
+			) {
+				exempt(right.body);
+			}
+		},
+		// Why: `const load = getRequire()` holds the `require` function that the getter returns.
+		VariableDeclarator: ({ id, init }) => {
+			const call = init == null ? undefined : unwrap(init);
+			if (
+				id.type === "Identifier" &&
+				call?.type === "CallExpression" &&
+				call.arguments.length === 0 &&
+				call.callee.type === "Identifier" &&
+				getters.has(call.callee.name)
+			) {
+				requires.add(id.name);
+			}
+		},
+	}).visit(program);
+	return { aliases, requires, getters, urls, ambiguous, shims, ranges, returns, exports };
 }
 
 /** Whether `node` is `process.cwd()`. */
@@ -289,14 +361,22 @@ function isCwd(node: ESTree.Node | undefined): boolean {
 }
 
 /**
- * The literal path that the call `node` of `name` joins to `process.cwd()`,
- * as in `join(process.cwd(), "node_modules/p/word.txt")`, else none.
+ * The parts of the path that the call `node` of `name` joins to
+ * `process.cwd()`, as in `join(process.cwd(), "node_modules/p/word.txt")`.
+ * `undefined` when a part is computed, and none when the call names no such
+ * path.
  */
-function cwdPathOf(node: ESTree.CallExpression, name: string | undefined): string[] {
+function cwdPathOf(node: ESTree.CallExpression, name: string | undefined): string[][] | undefined {
 	const [first, ...rest] = node.arguments;
+	if ((name !== "join" && name !== "resolve") || !isCwd(first)) {
+		return [];
+	}
 	const parts = rest.map((each) => stringOf(each));
-	const literal = parts.every((each) => each != null);
-	return (name === "join" || name === "resolve") && isCwd(first) && literal ? [join(...parts)] : [];
+	if (!parts.every((each) => each != null)) {
+		return undefined;
+	}
+	// Why `.` first: `join()` keeps a path that starts with `/` under the working directory.
+	return [name === "join" ? [join(".", ...parts)] : parts];
 }
 
 /** The URL that `chain` gives from the module `file`, as `chainOf` finds it. */
@@ -323,11 +403,13 @@ function referencesOf(file: string, type: unknown): References | undefined {
 	if (errors.length > 0) {
 		return undefined;
 	}
-	const commonJs = isCommonJs(file, { type, hasModuleSyntax: module.hasModuleSyntax });
-	const { aliases, requires, getters, urls, shims, ranges, returns, exports } = bindingsOf(
-		program,
-		code,
-	);
+	// Why after erasure: Bun runs a `.ts` file with only `import type` as CommonJS in a CommonJS package.
+	const hasModuleSyntax = /\.[cm]?tsx?$/u.test(file)
+		? hasRuntimeModuleSyntax(program)
+		: module.hasModuleSyntax;
+	const commonJs = isCommonJs(file, { type, hasModuleSyntax });
+	const { aliases, requires, getters, urls, ambiguous, shims, ranges, returns, exports } =
+		bindingsOf(program);
 	const found: References = {
 		specifiers: [],
 		assets: [],
@@ -378,12 +460,12 @@ function referencesOf(file: string, type: unknown): References | undefined {
 		// Why opaque: the module loads a computed path, so the tracer cannot find the file.
 		found.opaque ||= specifier == null;
 		const npm = specifier == null ? undefined : NPM.exec(specifier)?.groups;
-		// Why: Deno loads an `npm:` specifier from the `node_modules` of the build.
+		// Why: Deno loads an `npm:` specifier from the `node_modules` of the build, also for a name such as `buffer`.
 		const path = npm == null ? specifier : `${npm.name}${npm.subpath ?? ""}`;
 		const url = path?.startsWith("file:") === true;
 		// Why opaque: this host cannot read the file of a URL with a host.
 		found.opaque ||= url && path != null && pathOf(path) == null;
-		if (path != null && !isBuiltin(path) && (url || !SCHEME.test(path))) {
+		if (path != null && (npm != null || (!isBuiltin(path) && (url || !SCHEME.test(path))))) {
 			found.specifiers.push({ kind, specifier: path });
 		}
 	};
@@ -413,6 +495,15 @@ function referencesOf(file: string, type: unknown): References | undefined {
 			shims.has(shim.name) &&
 			stringOf(first)?.startsWith(".") === true;
 	};
+	/** Adds the hook module of a `register()` of `node:module`, which loads it relative to its second argument. */
+	const addRegister = (first: ESTree.Node | undefined, second: ESTree.Node | undefined) => {
+		const base = baseOf(second);
+		if (base?.length === 0) {
+			add("import", first);
+		}
+		// Why opaque: the trace resolves only from the module itself.
+		found.opaque ||= base != null && base.length > 0;
+	};
 	const creates: ESTree.CallExpression[] = [];
 	new Visitor({
 		ImportDeclaration: (node) => {
@@ -438,19 +529,22 @@ function referencesOf(file: string, type: unknown): References | undefined {
 				arguments: [first, second],
 			} = node;
 			const name = nameOf(unwrap(callee));
-			found.cwd.push(...cwdPathOf(node, name));
+			const cwd = cwdPathOf(node, name);
+			found.cwd.push(...(cwd ?? []));
+			// Why: a computed path from the working directory can name a file of each package.
+			found.anywhere ||= cwd == null;
 			if (isRequire(callee)) {
 				addRequire(callee, first);
 			} else if (name === "createRequire") {
 				creates.push(node);
-				// Why opaque for another base: the trace resolves from the module itself.
-				found.opaque ||= baseOf(first)?.length !== 0;
+				// Why each package for another base: the function resolves from there, not from the module.
+				found.anywhere ||= baseOf(first)?.length !== 0;
 			} else if (name === "fileURLToPath") {
 				// Why: the path of the module itself leads to files that the trace cannot name.
-				found.opaque ||= first?.type === "Identifier" && urls.has(first.name);
-			} else if (name === "register" && baseOf(second)?.length === 0) {
-				// Why: `register()` of `node:module` loads a hook module relative to its second argument.
-				add("import", first);
+				found.opaque ||=
+					first?.type === "Identifier" && (urls.has(first.name) || ambiguous.has(first.name));
+			} else if (name === "register") {
+				addRegister(first, second);
 			} else if (name === "resolve" && callee.type === "MemberExpression") {
 				const object = unwrap(callee.object);
 				const meta = isMeta(object);
@@ -470,6 +564,8 @@ function referencesOf(file: string, type: unknown): References | undefined {
 				found.opaque ||= url == null;
 				found.assets.push(...(url == null ? [] : [[...base, url]]));
 			}
+			// Why: the name holds a URL that differs between its bindings.
+			found.opaque ||= second?.type === "Identifier" && ambiguous.has(second.name);
 		},
 		UnaryExpression: (node) => {
 			if (node.operator === "typeof") {
@@ -491,6 +587,9 @@ function referencesOf(file: string, type: unknown): References | undefined {
 				found.opaque ||= !handled.has(node) && !SAFE_META.has(name);
 			} else if (node.object.type === "Identifier") {
 				const object = node.object.name;
+				if (object === "module") {
+					handled.add(node.object);
+				}
 				// Why only a call: `const locate = require.resolve` passes the function on.
 				if (
 					object === "require" &&
@@ -543,6 +642,8 @@ function referencesOf(file: string, type: unknown): References | undefined {
 		Identifier: (node) => {
 			const { name } = node;
 			found.opaque ||= commonJs && (name === "__dirname" || name === "__filename");
+			// Why: `const m = module` passes on `m.require` and the location of the module.
+			found.opaque ||= commonJs && name === "module" && !handled.has(node);
 			// Why: a `require` function that the module passes on loads a file that the trace cannot see.
 			found.opaque ||=
 				!handled.has(node) &&
@@ -639,18 +740,42 @@ function filesOf(path: string, conditions: readonly string[]): string[] {
 	];
 }
 
+/** `segment` of a path with its escapes decoded, in lower case. */
+function decodedSegment(segment: string): string {
+	try {
+		return decodeURIComponent(segment).toLowerCase();
+	} catch {
+		return segment;
+	}
+}
+
 /**
  * Whether `target` is a path in its package that Node accepts: `./` and no
- * segment that is empty, `.`, `..`, or `node_modules`.
+ * segment that is `.`, `..`, or `node_modules`, also when escaped.
  */
 function isTarget(target: string): boolean {
+	// Why decoded: Node rejects `%2e` as `.`, and only warns about an empty segment.
 	return (
 		target.startsWith("./") &&
 		!target
 			.slice(2)
 			.split(/[\\/]/u)
-			.some((segment) => ["", ".", "..", "node_modules"].includes(segment.toLowerCase()))
+			.some((segment) => [".", "..", "node_modules"].includes(decodedSegment(segment)))
 	);
+}
+
+/**
+ * The paths that `path` from the directory `directory` can name: as a URL,
+ * with its escapes decoded and its query gone, and as text. Why both: Node
+ * and Bun decode a target of `exports`, and Deno does not, and Bun reads a
+ * relative import as text.
+ */
+function spellings(directory: string, path: string): string[] {
+	const url = URL.parse(path, pathToFileURL(join(directory, sep)));
+	const decoded = url?.protocol === "file:" ? pathOf(url) : undefined;
+	return [
+		...new Set([...(decoded == null ? [] : [resolvePath(decoded)]), resolvePath(directory, path)]),
+	];
 }
 
 /**
@@ -725,12 +850,9 @@ function packageFile(directory: string, subpath: string, conditions: readonly st
 			? exports
 			: { ".": exports };
 	const target = mapped(map, subpath, conditions);
-	// Why a URL: Node decodes the escapes of a target, such as `%20`.
-	const path =
-		target != null && isTarget(target)
-			? pathOf(new URL(target, pathToFileURL(join(directory, "package.json"))))
-			: undefined;
-	return path != null && isFile(path) ? [path] : [];
+	return target != null && isTarget(target)
+		? spellings(directory, target).filter((each) => isFile(each))
+		: [];
 }
 
 /** The file of a bare specifier, from the package itself or the nearest `node_modules` that holds the package. */
@@ -762,11 +884,14 @@ function resolvePackage(specifier: string, from: string, conditions: readonly st
 function resolveSpecifier(specifier: string, from: string, conditions: readonly string[]): Found {
 	if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("file:")) {
 		// Why a URL for an import: an ECMAScript module resolves a specifier as a URL, with its query and escapes.
-		const path =
+		const paths =
 			conditions.includes("import") || specifier.startsWith("file:")
-				? pathOf(new URL(specifier, pathToFileURL(from)))
-				: resolvePath(dirname(from), specifier);
-		return { files: path == null ? [] : filesOf(path, conditions), directory: scopeOf(from) };
+				? spellings(dirname(from), specifier)
+				: [resolvePath(dirname(from), specifier)];
+		return {
+			files: [...new Set(paths.flatMap((path) => filesOf(path, conditions)))],
+			directory: scopeOf(from),
+		};
 	}
 	if (!specifier.startsWith("#")) {
 		return resolvePackage(specifier, from, conditions);
@@ -779,7 +904,10 @@ function resolveSpecifier(specifier: string, from: string, conditions: readonly 
 			? { files: [], directory: scope }
 			: resolvePackage(path, join(scope, "package.json"), conditions);
 	}
-	return { files: filesWith(join(scope, path), conditions).slice(0, 1), directory: scope };
+	return {
+		files: spellings(scope, path).flatMap((each) => filesWith(each, conditions).slice(0, 1)),
+		directory: scope,
+	};
 }
 
 /** What a trace found. */
@@ -824,7 +952,9 @@ export function trace(entries: readonly string[], base: string): Trace {
 	 * loads, such as an extensionless file, or a module or an extensionless
 	 * file that a URL names, such as a worker.
 	 */
-	const add = (file: string, { module }: { module: boolean }) => {
+	const add = (path: string, { module }: { module: boolean }) => {
+		// Why: a URL such as `./lib//data.mjs` names the file that the directory walk finds as `lib/data.mjs`.
+		const file = resolvePath(path);
 		if (!file.startsWith(base + sep)) {
 			return;
 		}
@@ -848,8 +978,16 @@ export function trace(entries: readonly string[], base: string): Trace {
 			for (const file of found) {
 				add(file, { module: !resolve });
 			}
+			// Why: Bun resolves a bare specifier of a TypeScript module through the `paths` of its `tsconfig.json`.
+			const scope = scopeOf(module);
+			const aliased =
+				directory == null && MODULE.test(module) && /\.[cm]?tsx?$/u.test(module) && scope != null
+					? isFile(join(scope, "tsconfig.json"))
+					: false;
 			// Why the package: it holds a file that the module reads at run time, or the trace cannot find the file.
-			for (const path of resolve || found.length === 0 ? [...found, directory] : []) {
+			for (const path of resolve || found.length === 0
+				? [...found, aliased ? scope : directory]
+				: []) {
 				if (path != null) {
 					opaque.add(path);
 				}
@@ -889,8 +1027,8 @@ export function trace(entries: readonly string[], base: string): Trace {
 			}
 		}
 		// Why the base: the server runs from its directory, as the trace finds its `node_modules`.
-		for (const path of references?.cwd ?? []) {
-			reach(resolvePath(base, path));
+		for (const parts of references?.cwd ?? []) {
+			reach(resolvePath(base, ...parts));
 		}
 	}
 	return { files, opaque };

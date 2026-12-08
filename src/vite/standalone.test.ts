@@ -215,7 +215,11 @@ describe("removeUntraced", () => {
 	 * Writes a server build with `files`, prunes its copies of `p` and `q`,
 	 * and gives the path of the build.
 	 */
-	async function prune(name: string, files: Record<string, string>): Promise<string> {
+	async function prune(
+		name: string,
+		files: Record<string, string>,
+		copies: readonly string[] = ["p", "q"],
+	): Promise<string> {
 		const server = join(root, "prune", name);
 		writePackage(
 			join(server, "node_modules/p"),
@@ -237,7 +241,7 @@ describe("removeUntraced", () => {
 		const copy = (each: string) => ({ name: each, source: each, dependencies: [] });
 		await removeUntraced(
 			server,
-			new Map(["p", "q"].map((each) => [join(server, "node_modules", each), copy(each)])),
+			new Map(copies.map((each) => [join(server, "node_modules", each), copy(each)])),
 			() => false,
 		);
 		return server;
@@ -250,6 +254,42 @@ describe("removeUntraced", () => {
 		});
 
 		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(true);
+	});
+
+	it("keeps each copied package when the build is in a `node_modules` and loads a computed path", async () => {
+		const server = await prune("node_modules/app/server", {
+			"entry.mjs": 'import "p";\nimport "q";\nconst file = "p/extra.mjs";\nawait import(file);',
+		});
+
+		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(true);
+	});
+
+	it("keeps each copied package when a package makes a `require` function for another directory", async () => {
+		const server = await prune("base", {
+			"entry.mjs": 'import "p";\nimport "q";',
+			"node_modules/p/index.js": [
+				'import { createRequire } from "node:module";',
+				'import { join } from "node:path";',
+				'export const value = createRequire(join(process.cwd(), "package.json"))("q");',
+			].join("\n"),
+		});
+
+		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(true);
+	});
+
+	it("keeps a package that Deno loads by `npm:` with the name of a Node module", async () => {
+		const server = await prune(
+			"npm",
+			{
+				"entry.mjs":
+					'import "p";\nimport "q";\nexport const lazy = () => import("npm:buffer@6.0.3");',
+				"node_modules/buffer/package.json": JSON.stringify({ name: "buffer", main: "index.js" }),
+				"node_modules/buffer/index.js": "module.exports = {};",
+			},
+			["p", "q", "buffer"],
+		);
+
+		expect(existsSync(join(server, "node_modules/buffer/index.js"))).toBe(true);
 	});
 
 	it("keeps each copied package when the build resolves from other directories", async () => {

@@ -1931,7 +1931,7 @@ describe("appServer in a server build", () => {
 					"./space": "./dist/part%20one.js",
 				},
 			},
-			keep: ["dist/part one.js"],
+			keep: ["dist/part one.js", "dist/part%20one.js"],
 		},
 		{
 			name: "a file beside a directory with an invalid `package.json`",
@@ -1942,6 +1942,194 @@ describe("appServer in a server build", () => {
 				"dist/feature/package.json": "{ invalid",
 			},
 			keep: ["dist/feature.json"],
+		},
+		{
+			name: "a renamed `join` of the working directory",
+			files: {
+				"dist/extra.js": [
+					'import { existsSync } from "node:fs";',
+					'import { join as t } from "node:path";',
+					'const read = () => existsSync(t(process.cwd(), "/node_modules/og/dist/cwd.txt"));',
+					'export const extra = () => (read(), "!");',
+				].join("\n"),
+				"dist/cwd.txt": "",
+			},
+			keep: ["dist/cwd.txt"],
+		},
+		{
+			name: "a computed path from the working directory",
+			files: {
+				"dist/extra.js": [
+					'import { join } from "node:path";',
+					'const locale = process.env.APP_SERVER_TEST_LOCALE ?? "fr";',
+					'export const where = () => join(process.cwd(), "node_modules/og/dist", locale + ".txt");',
+					'export const extra = () => "!";',
+				].join("\n"),
+				"dist/fr.txt": "",
+			},
+			keep: ["dist/fr.txt"],
+		},
+		{
+			name: "`register()` with a parent URL of another file",
+			files: {
+				"dist/extra.js": [
+					'import { register } from "node:module";',
+					'register("./hook.mjs", new URL("./lib/anchor.mjs", import.meta.url));',
+					'export const extra = () => "!";',
+				].join("\n"),
+				"dist/lib/anchor.mjs": "",
+				"dist/lib/hook.mjs":
+					"export const resolve = (specifier, context, next) => next(specifier, context);",
+			},
+			keep: ["dist/lib/hook.mjs"],
+		},
+		{
+			name: "one name for URLs of two directories",
+			files: {
+				"dist/extra.js": [
+					'import { readFileSync } from "node:fs";',
+					"function en() {",
+					'\tconst here = new URL("./en/base.txt", import.meta.url);',
+					'\treturn readFileSync(new URL("word.txt", here), "utf8");',
+					"}",
+					"function fr() {",
+					'\tconst here = new URL("./fr/base.txt", import.meta.url);',
+					'\treturn readFileSync(new URL("word.txt", here), "utf8");',
+					"}",
+					'export const extra = () => (en() === fr() ? "!" : "?");',
+				].join("\n"),
+				"dist/en/base.txt": "",
+				"dist/en/word.txt": "",
+				"dist/fr/base.txt": "",
+				"dist/fr/word.txt": "",
+			},
+			keep: ["dist/en/word.txt", "dist/fr/word.txt"],
+		},
+		{
+			name: "a `createRequire()` that a function returns and passes on",
+			files: {
+				"dist/extra.js": [
+					'import { createRequire } from "node:module";',
+					'const run = (load) => load("./value.cjs");',
+					"function read() {",
+					"\tconst r = createRequire(import.meta.url);",
+					"\treturn run(r);",
+					"}",
+					"export const extra = () => read();",
+				].join("\n"),
+				"dist/value.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/value.cjs"],
+		},
+		{
+			name: "a `require` function that a getter returns",
+			files: {
+				"dist/extra.js": [
+					'import { createRequire } from "node:module";',
+					"function getRequire() {",
+					"\tconst r = createRequire(import.meta.url);",
+					"\treturn r;",
+					"}",
+					"const load = getRequire();",
+					'export const extra = () => load("./value.cjs");',
+				].join("\n"),
+				"dist/value.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/value.cjs"],
+		},
+		{
+			name: "a path alias of the `tsconfig.json` of the Bun entry",
+			files: {
+				"dist/extra.js": 'export const extra = () => "!";',
+				"dist/bun.ts": 'import { word } from "@/lib";\nexport { word };',
+				"dist/src/lib.ts": 'export const word = async () => "bun";',
+				"tsconfig.json": JSON.stringify({
+					compilerOptions: { baseUrl: ".", paths: { "@/*": ["./dist/src/*"] } },
+				}),
+			},
+			manifest: { exports: { ".": { bun: "./dist/bun.ts", node: "./dist/node.js" } } },
+			keep: ["dist/src/lib.ts", "tsconfig.json"],
+		},
+		{
+			name: "a TypeScript Bun entry with only a type import in a CommonJS directory",
+			files: {
+				"dist/extra.js": 'export const extra = () => "!";',
+				"dist/cjs/package.json": JSON.stringify({ type: "commonjs" }),
+				"dist/cjs/bun.ts": [
+					'import type { Word } from "./types";',
+					'module.exports = require("node:fs").readFileSync(__dirname + "/unused.txt", "utf8");',
+				].join("\n"),
+				"dist/cjs/unused.txt": "",
+			},
+			manifest: { exports: { ".": { bun: "./dist/cjs/bun.ts", node: "./dist/node.js" } } },
+			keep: ["dist/cjs/unused.txt"],
+		},
+		{
+			name: "an import with an empty path segment",
+			files: {
+				"dist/extra.js":
+					'import { value } from "./lib//data.js";\nexport const extra = () => value;',
+				"dist/lib/data.js": 'export const value = "!";',
+			},
+			keep: ["dist/lib/data.js"],
+		},
+		{
+			name: "an export list whose first target has an empty segment",
+			files: {
+				"dist/extra.js": 'import { value } from "og/pick";\nexport const extra = () => value;',
+				"dist/lib/live.js": 'export const value = "!";',
+				"dist/other.js": 'export const value = "?";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./pick": ["./dist/lib//live.js", "./dist/other.js"],
+				},
+			},
+			keep: ["dist/lib/live.js"],
+		},
+		{
+			name: "an export list whose first target has an escaped dot segment",
+			files: {
+				"dist/extra.js": 'import { value } from "og/pick";\nexport const extra = () => value;',
+				"dist/lib/wrong.js": 'export const value = "?";',
+				"dist/live.js": 'export const value = "!";',
+			},
+			manifest: {
+				exports: {
+					".": { node: "./dist/node.js", default: "./dist/edge.js" },
+					"./pick": ["./dist/lib/%2e/wrong.js", "./dist/live.js"],
+				},
+			},
+			keep: ["dist/live.js"],
+		},
+		{
+			name: "another name for `module` in CommonJS",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'const m = module;\nmodule.exports = m.require("./helper.cjs");',
+				"dist/helper.cjs": 'module.exports = "!";',
+			},
+			keep: ["dist/helper.cjs"],
+		},
+		{
+			name: "a WebAssembly module that Deno can `require()` without its extension",
+			files: {
+				...fromCommonJs,
+				"dist/extra.cjs": 'module.exports = require("./core").fallback ? "!" : "?";',
+				"dist/core.json": '{"fallback":true}',
+				"dist/core.wasm": "",
+			},
+			keep: ["dist/core.wasm"],
+		},
+		{
+			name: "a caught import of an invalid URL",
+			files: {
+				"dist/extra.js":
+					'export const extra = async () => { try { await import("//["); } catch {} return "!"; };',
+				"dist/unused.txt": "",
+			},
+			keep: ["dist/unused.txt"],
 		},
 	])(
 		"keeps the files that a loaded module reaches through $name",
@@ -1956,6 +2144,23 @@ describe("appServer in a server build", () => {
 	);
 
 	it.each([
+		{
+			name: "the `require` getter of minified Rolldown output",
+			code: [
+				'import { createRequire as e } from "node:module";',
+				"function t() { let n = e(import.meta.url); return (t = () => n), n; }",
+				'export const extra = () => t()("./factory.cjs")();',
+			].join("\n"),
+		},
+		{
+			name: "an exported `require` function",
+			code: [
+				'import { createRequire } from "node:module";',
+				"var __require = createRequire(import.meta.url);",
+				"export { __require };",
+				'export const extra = () => __require("./factory.cjs")();',
+			].join("\n"),
+		},
 		{
 			name: "`new.target`",
 			code: 'class Failure extends Error { kind = new.target.name; }\nexport const extra = () => "!";',
