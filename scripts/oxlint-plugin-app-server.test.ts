@@ -2,12 +2,13 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 
 const pluginPath = join(import.meta.dirname, "oxlint-plugin-app-server.js");
 const oxlintPath = join(import.meta.dirname, "..", "node_modules", ".bin", "oxlint");
 
-type Fixture = { rule: string; source: string; fileName?: string };
+/** `signal` is the test's abort signal: a timed-out test stops its oxlint process. */
+type Fixture = { rule: string; source: string; fileName?: string; signal: AbortSignal };
 type Run = { status: number; stdout: string; stderr: string };
 
 /**
@@ -15,7 +16,7 @@ type Run = { status: number; stdout: string; stderr: string };
  * Each call has its own directory, so concurrent tests do not share files.
  */
 async function runOxlint(
-	{ rule, source, fileName = "a.ts" }: Fixture,
+	{ rule, source, fileName = "a.ts", signal }: Fixture,
 	args: string[],
 ): Promise<Run & { fixed: string }> {
 	const directory = await mkdtemp(join(tmpdir(), "app-server-oxlint-plugin-"));
@@ -33,7 +34,7 @@ async function runOxlint(
 			execFile(
 				oxlintPath,
 				[...args, fileName],
-				{ cwd: directory, encoding: "utf8" },
+				{ cwd: directory, encoding: "utf8", signal },
 				(error, stdout, stderr) => {
 					if (error == null) {
 						resolve({ status: 0, stdout, stderr });
@@ -69,7 +70,7 @@ async function lint(fixture: Fixture): Promise<string[]> {
 }
 
 /** Runs `oxlint --fix` on one fixture with one plugin rule on, and returns the fixed source. */
-async function fix(fixture: { rule: string; source: string }): Promise<string> {
+async function fix(fixture: Omit<Fixture, "fileName">): Promise<string> {
 	return (await runOxlint(fixture, ["--fix"])).fixed;
 }
 
@@ -205,12 +206,12 @@ describe.concurrent.each([
 		valid: ["afterEach(() => { server.close(); });"],
 	},
 ])("$rule", ({ rule, invalid, valid }) => {
-	it.each(invalid)("reports %s", async (source) => {
-		await expect(lint({ rule, source })).resolves.toStrictEqual([rule]);
+	it.for(invalid)("reports %s", async (source, { expect, signal }) => {
+		await expect(lint({ rule, source, signal })).resolves.toStrictEqual([rule]);
 	});
 
-	it.each(valid)("allows %s", async (source) => {
-		await expect(lint({ rule, source })).resolves.toStrictEqual([]);
+	it.for(valid)("allows %s", async (source, { expect, signal }) => {
+		await expect(lint({ rule, source, signal })).resolves.toStrictEqual([]);
 	});
 });
 
@@ -229,25 +230,25 @@ describe.concurrent.each([
 		source: `export { ${Array.from({ length: 8 }, (_, index) => `exportedNameNumber${index}`).join(", ")} } from "./names.js";\n`,
 	},
 ])("multiline-exports allows $name", ({ source }) => {
-	it("reports nothing", async () => {
-		await expect(lint({ rule: "multiline-exports", source })).resolves.toStrictEqual([]);
+	it("reports nothing", async ({ expect, signal }) => {
+		await expect(lint({ rule: "multiline-exports", source, signal })).resolves.toStrictEqual([]);
 	});
 });
 
 describe.concurrent("multiline-exports", () => {
-	it("reports a list with a block comment, but does not fix it", async () => {
+	it("reports a list with a block comment, but does not fix it", async ({ expect, signal }) => {
 		const source = "const a = 1;\nconst b = 2;\nexport { a, /* keep */ b };\n";
 
-		await expect(lint({ rule: "multiline-exports", source })).resolves.toStrictEqual([
+		await expect(lint({ rule: "multiline-exports", source, signal })).resolves.toStrictEqual([
 			"multiline-exports",
 		]);
-		await expect(fix({ rule: "multiline-exports", source })).resolves.toBe(source);
+		await expect(fix({ rule: "multiline-exports", source, signal })).resolves.toBe(source);
 	});
 
-	it("expands a short export list and adds the `//,` marker", async () => {
+	it("expands a short export list and adds the `//,` marker", async ({ expect, signal }) => {
 		const source = "const a = 1;\nconst b = 2;\nexport { a, b };\n";
 
-		await expect(fix({ rule: "multiline-exports", source })).resolves.toBe(
+		await expect(fix({ rule: "multiline-exports", source, signal })).resolves.toBe(
 			"const a = 1;\nconst b = 2;\nexport {\n\t//,\n\ta,\n\tb,\n};\n",
 		);
 	});
