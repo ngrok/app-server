@@ -238,7 +238,8 @@ function errorFields(error: Error, prefix: string): Record<string, unknown> {
 				}
 			}
 		}
-		if (current.cause != null) {
+		// Why `in`: `asError` keeps a thrown `null` as the cause, and its message is empty.
+		if ("cause" in current) {
 			add(at("cause"), current.cause);
 		}
 		if (current instanceof AggregateError) {
@@ -266,7 +267,14 @@ function errorFields(error: Error, prefix: string): Record<string, unknown> {
  * give. Why not the fields that the hook got: the hook can redact a value.
  */
 function hookFailure(hook: keyof LogOptions, thrown: unknown): Attributes {
-	return { "log.error": `the ${hook} hook of the log option threw: ${asError(thrown).message}` };
+	let reason: string;
+	try {
+		reason = thrown instanceof Error ? thrown.message : String(thrown);
+	} catch {
+		// Why: a value such as `Object.create(null)` has no `toString`, and the line must still go out.
+		reason = typeof thrown;
+	}
+	return { "log.error": `the ${hook} hook of the log option threw: ${reason}` };
 }
 
 /**

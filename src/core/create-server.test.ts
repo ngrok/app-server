@@ -397,6 +397,7 @@ describe("createServer", () => {
 					message: "unhandled error",
 					attributes: expect.objectContaining({
 						"error.message": message,
+						"error.cause": thrown,
 					}),
 				},
 				{

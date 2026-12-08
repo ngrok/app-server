@@ -468,7 +468,8 @@ describe("a log hook that throws", () => {
 			options: {
 				log: {
 					attributes: () => {
-						throw new TypeError("no referer");
+						// oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- the test throws a value that is not an Error on purpose.
+						throw 42;
 					},
 				},
 			},
@@ -486,7 +487,7 @@ describe("a log hook that throws", () => {
 		await expect(response.text()).resolves.toBe("ok");
 
 		const attributes = {
-			"log.error": "the attributes hook of the log option threw: no referer",
+			"log.error": "the attributes hook of the log option threw: 42",
 		};
 
 		expect(lines).toStrictEqual([
