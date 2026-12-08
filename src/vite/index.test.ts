@@ -1439,6 +1439,66 @@ describe("appServer in a server build", () => {
 		]);
 	});
 
+	it("copies each file of a dependency whose CommonJS code loads a path through `__dirname`", async () => {
+		const { values, server } = await buildAlone(
+			{
+				...ogPackage,
+				"node_modules/og/package.json": JSON.stringify({
+					name: "og",
+					type: "module",
+					exports: { ".": { node: "./dist/node.js", default: "./dist/edge.js" } },
+					dependencies: { logger: "1.0.0" },
+				}),
+				"node_modules/og/dist/node.js": [
+					'import { readFileSync } from "node:fs";',
+					'import logger from "logger";',
+					"export const word = async () =>",
+					'\treadFileSync(new URL("./word.txt", import.meta.url), "utf8") + " " + logger.word;',
+				].join("\n"),
+				// Why `__dirname`: a package such as pino starts `new Worker(join(__dirname, "worker.js"))`, a path that a trace cannot follow.
+				...commonJsPackage(
+					"logger",
+					[
+						'const { readFileSync } = require("node:fs");',
+						'const { join } = require("node:path");',
+						'exports.word = readFileSync(join(__dirname, "lib", "worker.txt"), "utf8");',
+					].join("\n"),
+				),
+				"node_modules/logger/lib/worker.txt": "worker",
+			},
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file worker"]);
+		expect(filesUnder(join(server, "node_modules/logger"))).toStrictEqual([
+			"index.js",
+			"lib/worker.txt",
+			"package.json",
+		]);
+	});
+
+	it("removes the files of a package whose ES module reads `__dirname` only when it is defined", async () => {
+		const { values, server } = await buildAlone(
+			{
+				...ogPackage,
+				// Why: Emscripten output, such as in `@vercel/og`, has a CommonJS branch that never runs in an ES module.
+				"node_modules/og/dist/node.js": [
+					'import { readFileSync } from "node:fs";',
+					'const base = typeof __dirname != "undefined" ? __dirname : "";',
+					'export const word = async () => base + readFileSync(new URL("./word.txt", import.meta.url), "utf8");',
+				].join("\n"),
+			},
+			{},
+		);
+
+		expect(values).toStrictEqual(["own file"]);
+		expect(filesUnder(join(server, "node_modules/og"))).toStrictEqual([
+			"dist/node.js",
+			"dist/word.txt",
+			"package.json",
+		]);
+	});
+
 	it("copies each file of a package that a loaded module gives to `require.resolve()`", async () => {
 		const { values, server } = await buildAlone(
 			{
@@ -1520,7 +1580,7 @@ describe("appServer in a server build", () => {
 		expect(existsSync(join(server, "node_modules/views/partial.html"))).toBe(true);
 	});
 
-	it("copies the dependencies of a package whose Bun entry the trace cannot parse, such as TypeScript", async () => {
+	it("copies the dependencies that the TypeScript Bun entry of a package imports", async () => {
 		const { values, server } = await buildAlone(
 			{
 				...ogPackage,

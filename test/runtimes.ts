@@ -550,7 +550,7 @@ async function checkLoadedModules(): Promise<void> {
 	);
 	assert.ok(specifiers.includes(plugin), "the script records each specifier");
 	assert.deepEqual(
-		specifiers.filter((specifier) => specifier.startsWith("@vercel/nft")),
+		specifiers.filter((specifier) => /(?:^|\/)trace-[\w-]+\.js$/u.test(specifier)),
 		[],
 		"the import of the Vite plugin does not load the tracer, which only a build that removes files uses",
 	);

@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
 /**
  * A package name: an optional scope and a name, each with no `/` or `\` and
@@ -248,38 +248,21 @@ function removeEmptyDirectories(directory: string): void {
 }
 
 /**
- * The export conditions of each runtime that the server runs on, besides
- * `import`, `require`, and `default`. Why each: Bun and Deno take their own
- * entry of a package before its `node` entry.
- */
-const RUNTIME_CONDITIONS = [["node"], ["bun", "node"], ["deno", "node"]];
-
-/**
  * A `require.resolve()` or an `import.meta.resolve()` of a string literal.
  * The `source` group is the string.
  */
 export const RESOLVE_CALL =
 	/\b(?:require|import\.meta)\.resolve\(\s*(?<quote>["'`])(?<source>[^"'`$]+)\k<quote>/gu;
 
-/** Code that finds a file next to its own module in a way that `@vercel/nft` does not follow. */
-const UNTRACED_OWN_FILE = /import\.meta\.(?:dirname|filename)\b/u;
-
-/** The warning of `@vercel/nft` for a module that it cannot parse, such as a TypeScript file, so it finds no import of it. */
-const UNPARSED = /^Failed to parse (?<file>.+) as module:/u;
-
 /**
  * Removes each file of a package in `copied` that the server build in
- * `serverDirectory` cannot load, as `@vercel/nft` traces it from each module
+ * `serverDirectory` cannot load, as {@link trace} finds it from each module
  * of the build. A package that no traced file is in goes away whole. Each
  * package for which `whole` is true, and each package that it depends on,
  * keeps each file. Why: a native package can load a library through the
  * system's loader, such as `sharp` loads libvips, and a trace cannot see it.
- * The trace misses the files that a module loads through
- * {@link UNTRACED_OWN_FILE}, the imports of a module that it cannot parse,
- * the partials of an HTML template that a module resolves, and a file that
- * {@link RESOLVE_CALL} finds through the `exports` of a package. So the
- * package of such a module, or the package that it resolves, keeps each file,
- * with each package that it depends on.
+ * Each package that the trace finds opaque keeps each file too, with each
+ * package that it depends on.
  *
  * @example
  * await removeUntraced("/app/build/server", copied, (copy) => isNativePackage(copy.source));
@@ -306,65 +289,26 @@ export async function removeUntraced(
 	if (kept.size === copied.size) {
 		return;
 	}
-	// Why not a static import: the tracer is most of the load time of the Vite plugin, and only a
-	// build that removes files uses it.
-	const { nodeFileTrace } = await import("@vercel/nft");
+	// Why not a static import: the tracer loads Vite's parser, and only a build that removes files uses it.
+	const { trace } = await import("./trace.js");
 	const modules = ownFiles(serverDirectory).filter((file) => /\.[cm]?js$/u.test(file));
-	// Why a cache: the traces share the parse of each module.
-	const cache = {};
-	const traces = await Promise.all(
-		RUNTIME_CONDITIONS.map(async (conditions) =>
-			nodeFileTrace(modules, { base: serverDirectory, mixedModules: true, conditions, cache }),
-		),
-	);
-	const traced = new Set(
-		traces.flatMap(({ fileList }) => [...fileList].map((file) => join(serverDirectory, file))),
-	);
-	// Why relative: the warning names the real path, and `/tmp` on macOS is a symbolic link.
-	const real = realpathSync(serverDirectory);
-	const failed = traces.flatMap(({ warnings }) =>
-		[...warnings].flatMap(({ message }) => {
-			const file = UNPARSED.exec(message)?.groups?.file;
-			return file == null ? [] : [join(serverDirectory, relative(real, file))];
-		}),
-	);
-	// Why: the trace does not parse an HTML file that a module resolves, so it gives no warning, and
-	// a template can name a partial at run time.
-	const templates = traces.flatMap(({ reasons }) =>
-		[...reasons].flatMap(([file, { type }]) =>
-			type.includes("dependency") && /\.html?$/u.test(file) ? [join(serverDirectory, file)] : [],
-		),
-	);
-	const unparsed = new Set([...failed, ...templates]);
-	const present = [...copied.keys()].filter((destination) => existsSync(destination));
-	for (const destination of present.filter((each) => !kept.has(each))) {
-		const loaded = ownFiles(destination).filter((file) => traced.has(file));
-		const code = loaded
-			.filter((file) => /\.[cm]?js$/u.test(file))
-			.map((file) => readFileSync(file, "utf8"));
-		if (
-			loaded.some((file) => unparsed.has(file)) ||
-			code.some((each) => UNTRACED_OWN_FILE.test(each))
-		) {
-			keep(destination);
-		}
-		const resolved = new Set(
-			code.flatMap((each) =>
-				[...each.matchAll(RESOLVE_CALL)].map(({ groups }) => packageName(groups?.source ?? "")),
-			),
-		);
-		for (const each of [destination, ...(copied.get(destination)?.dependencies ?? [])]) {
-			if (resolved.has(copied.get(each)?.name ?? "")) {
-				keep(each);
+	const { files, opaque } = trace(modules, serverDirectory);
+	for (const path of opaque) {
+		for (let directory = path; directory !== dirname(directory); directory = dirname(directory)) {
+			if (copied.has(directory)) {
+				keep(directory);
+				break;
 			}
 		}
 	}
-	for (const destination of present.filter((each) => !kept.has(each))) {
-		const files = ownFiles(destination);
-		const used = files.some((file) => traced.has(file));
-		for (const file of files) {
+	for (const destination of [...copied.keys()].filter(
+		(each) => existsSync(each) && !kept.has(each),
+	)) {
+		const own = ownFiles(destination);
+		const used = own.some((file) => files.has(file));
+		for (const file of own) {
 			// Why each `package.json`: Node reads it to find the entry and the module type of a file.
-			if (!traced.has(file) && !(used && basename(file) === "package.json")) {
+			if (!files.has(file) && !(used && basename(file) === "package.json")) {
 				rmSync(file);
 			}
 		}

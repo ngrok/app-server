@@ -88,8 +88,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.11",
-    "@vercel/nft": "1.11.20"
+    "@hono/node-server": "2.1.11"
   },
   "devDependencies": {
     "@changesets/changelog-github": "2.0.1",

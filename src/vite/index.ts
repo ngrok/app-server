@@ -187,8 +187,8 @@ export type AppServerOptions = {
 	/**
 	 * How the server build copies the packages that stay external, such as a
 	 * native package. The build copies only the files that its modules can
-	 * load, as `@vercel/nft` traces them. A native package and the packages
-	 * that it depends on keep each file, and so does a package in
+	 * load, as a trace of their imports finds them. A native package and the
+	 * packages that it depends on keep each file, and so does a package in
 	 * `ssr.external`.
 	 */
 	externals?: {
