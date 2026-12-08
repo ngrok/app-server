@@ -1,4 +1,5 @@
 import {
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -13,7 +14,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyPackages, findPackage, isNativePackage, packageName } from "./standalone.js";
+import {
+	copyPackages,
+	findPackage,
+	isNativePackage,
+	packageName,
+	removeUntraced,
+} from "./standalone.js";
 
 // Why the real path: `findPackage` gives real paths, and `/tmp` on macOS is a symbolic link.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "app-server-standalone-")));
@@ -200,5 +207,114 @@ describe("copyPackages", () => {
 	it("gives each package the version of a dependency that it installed", () => {
 		expect(versionFrom(join(target, "a/index.js"), "c")).toBe("2.0.0");
 		expect(versionFrom(join(target, "d/index.js"), "c")).toBe("1.0.0");
+	});
+});
+
+describe("removeUntraced", () => {
+	/**
+	 * Writes a server build with `files`, prunes its copies of `p` and `q`,
+	 * and gives the path of the build.
+	 */
+	async function prune(
+		name: string,
+		files: Record<string, string>,
+		copies: readonly string[] = ["p", "q"],
+	): Promise<string> {
+		const server = join(root, "prune", name);
+		writePackage(
+			join(server, "node_modules/p"),
+			{ name: "p", type: "module", main: "index.js" },
+			{
+				"index.js": 'export const value = "p";',
+				"extra.mjs": 'export const value = "extra";',
+			},
+		);
+		writePackage(
+			join(server, "node_modules/q"),
+			{ name: "q", main: "index.js" },
+			{
+				"index.js": 'module.exports = "q";',
+				"README.md": "docs",
+			},
+		);
+		writePackage(server, { type: "module" }, files);
+		const copy = (each: string) => ({ name: each, source: each, dependencies: [] });
+		await removeUntraced(
+			server,
+			new Map(copies.map((each) => [join(server, "node_modules", each), copy(each)])),
+			() => false,
+		);
+		return server;
+	}
+
+	it("keeps each copied package when an extensionless module of the build loads a computed path", async () => {
+		const server = await prune("extensionless", {
+			"entry.mjs": 'import "p";\nimport "./bootstrap";\nimport "q";',
+			bootstrap: 'const name = "extra";\nawait import("p/" + name + ".mjs");',
+		});
+
+		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(true);
+	});
+
+	it("keeps each copied package when the build is in a `node_modules` and loads a computed path", async () => {
+		const server = await prune("node_modules/app/server", {
+			"entry.mjs": 'import "p";\nimport "q";\nconst file = "p/extra.mjs";\nawait import(file);',
+		});
+
+		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(true);
+	});
+
+	it("keeps each copied package when a package makes a `require` function for another directory", async () => {
+		const server = await prune("base", {
+			"entry.mjs": 'import "p";\nimport "q";',
+			"node_modules/p/index.js": [
+				'import { createRequire } from "node:module";',
+				'import { join } from "node:path";',
+				'export const value = createRequire(join(process.cwd(), "package.json"))("q");',
+			].join("\n"),
+		});
+
+		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(true);
+	});
+
+	it("keeps a package that Deno loads by `npm:` with the name of a Node module", async () => {
+		const server = await prune(
+			"npm",
+			{
+				"entry.mjs":
+					'import "p";\nimport "q";\nexport const lazy = () => import("npm:buffer@6.0.3");',
+				"node_modules/buffer/package.json": JSON.stringify({ name: "buffer", main: "index.js" }),
+				"node_modules/buffer/index.js": "module.exports = {};",
+			},
+			["p", "q", "buffer"],
+		);
+
+		expect(existsSync(join(server, "node_modules/buffer/index.js"))).toBe(true);
+	});
+
+	it("keeps each copied package when the build resolves from other directories", async () => {
+		const server = await prune("paths", {
+			"entry.mjs": [
+				'import "p";',
+				'import "q";',
+				'import { createRequire } from "node:module";',
+				"const require = createRequire(import.meta.url);",
+				'export const word = require.resolve("p", { paths: [process.cwd()] });',
+			].join("\n"),
+		});
+
+		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(true);
+	});
+
+	it("keeps each file of a package whose root module reads its own directory", async () => {
+		const server = await prune("directory", {
+			"entry.mjs": 'import "p";\nimport "q";',
+			"node_modules/p/index.js": [
+				'import { readdirSync } from "node:fs";',
+				'export const value = readdirSync(new URL("./", import.meta.url));',
+			].join("\n"),
+		});
+
+		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(true);
 	});
 });
