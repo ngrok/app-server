@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
+import { PLAIN_WORDS } from "../scripts/oxlint-rules/plain-words.js";
 import { defaultPlugins, runtimeEnv } from "../src/core/index.ts";
 import type { AppServer } from "../src/core/index.ts";
 import { createTestServer } from "../src/testing/index.ts";
@@ -36,6 +37,18 @@ function section(markdown: string, heading: string): string {
 function boldItems(markdown: string): string[] {
 	return [...markdown.matchAll(/^- \*\*(?<name>[^*:]+):\*\*/gmu)].map(
 		(match) => match.groups?.name ?? "",
+	);
+}
+
+/** The GitHub anchor of each heading of `markdown`, such as `check-your-work` for `## Check your work`. */
+function headingSlugs(markdown: string): Set<string> {
+	return new Set(
+		[...markdown.matchAll(/^#{1,6} (?<text>.+)$/gmu)].map((match) =>
+			(match.groups?.text ?? "")
+				.toLowerCase()
+				.replaceAll(/[^\p{L}\p{N} _-]/gu, "")
+				.replaceAll(" ", "-"),
+		),
 	);
 }
 
@@ -66,21 +79,54 @@ describe("the principles", () => {
 		expect(files.filter((name) => !listed.includes(`./docs/principles/${name}`))).toStrictEqual([]);
 	});
 
-	it("has a link that opens for each relative link in AGENTS.md and docs", () => {
+	it("has a file and a heading for each relative link in AGENTS.md, docs, and skills", () => {
 		const docs = [
 			"AGENTS.md",
-			...readdirSync(join(root, "docs"), { recursive: true, encoding: "utf8" })
-				.filter((name) => name.endsWith(".md"))
-				.map((name) => join("docs", name)),
+			...["docs", ".claude/skills"].flatMap((directory) =>
+				readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
+					.filter((name) => name.endsWith(".md"))
+					.map((name) => join(directory, name)),
+			),
 		];
 		const broken = docs.flatMap((doc) =>
-			[...read(doc).matchAll(/\]\((?<target>\.{1,2}\/[^)#\s]+)/gu)]
-				.map((match) => match.groups?.target ?? "")
-				.filter((target) => !existsSync(resolve(root, dirname(doc), target)))
-				.map((target) => `${doc}: ${target}`),
+			[...read(doc).matchAll(/\]\((?<target>\.{1,2}\/[^)#\s]+)(?:#(?<anchor>[^)\s]+))?\)/gu)]
+				.filter(({ groups }) => {
+					const file = resolve(root, dirname(doc), groups?.target ?? "");
+					if (!existsSync(file)) {
+						return true;
+					}
+					// Why: a link to a removed heading opens the file at its top, with no sign that it broke.
+					return (
+						groups?.anchor != null && !headingSlugs(readFileSync(file, "utf8")).has(groups.anchor)
+					);
+				})
+				.map((match) => `${doc}: ${match.groups?.target ?? ""}#${match.groups?.anchor ?? ""}`),
 		);
 
 		expect(broken).toStrictEqual([]);
+	});
+});
+
+describe("the repo prose", () => {
+	it("uses no banned word and no em dash outside code", () => {
+		const docs = [
+			"AGENTS.md",
+			"README.md",
+			...["docs", ".changeset", ".claude/skills"].flatMap((directory) =>
+				readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
+					.filter((name) => name.endsWith(".md"))
+					.map((name) => join(directory, name)),
+			),
+		];
+		const found = docs.flatMap((doc) =>
+			read(doc)
+				.replaceAll(/^```[\s\S]*?^```$/gmu, "")
+				.replaceAll(/`[^`\n]*`/gu, "")
+				.split("\n")
+				.flatMap((line) => [...line.matchAll(PLAIN_WORDS)].map((match) => `${doc}: ${match[0]}`)),
+		);
+
+		expect(found).toStrictEqual([]);
 	});
 });
 

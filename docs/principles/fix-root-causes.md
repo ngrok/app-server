@@ -13,6 +13,6 @@ Find the cause of a bug and fix it there. Do not add a guard where the symptom s
 - A branch for one runtime that hides a bug in the shared path.
 - A test that mocks away the failing part instead of fixing it.
 
-**In this repo:** a fix comes with a test that fails without it ([AGENTS.md § Rules](../../AGENTS.md#rules)). When one runtime acts differently, the fix goes in its file under `src/node/runtimes/`, and a `Why:` comment names the runtime behavior.
+**In this repo:** a fix comes with a test that fails without it ([AGENTS.md](../../AGENTS.md#what-no-check-catches)). When one runtime acts differently, the fix goes in its file under `src/node/runtimes/`, and a `Why:` comment names the runtime behavior.
 
 **Enforced by:** review, and the regression test.

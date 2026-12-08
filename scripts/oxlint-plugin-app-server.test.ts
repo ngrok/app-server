@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "vitest";
+import plugin from "./oxlint-plugin-app-server.js";
 
 const pluginPath = join(import.meta.dirname, "oxlint-plugin-app-server.js");
 const oxlintPath = join(import.meta.dirname, "..", "node_modules", ".bin", "oxlint");
@@ -198,6 +200,32 @@ describe.concurrent.each([
 		],
 	},
 	{
+		rule: "plain-words",
+		invalid: [
+			"// Ensures the stream flushes.\nflush();",
+			"/** Leveraged by the host. */\nexport function f() {}",
+			"// Flush first — the client waits.\nflush();",
+		],
+		valid: [
+			"// Make sure the stream flushes.\nflush();",
+			'const message = "ensure";',
+			"// The insurance field.\nconst insurance = 1;",
+		],
+	},
+	{
+		rule: "no-buffered-body",
+		invalid: [
+			"const html = await response.text();",
+			"const bytes = await new Response(stream).arrayBuffer();",
+			"const data = await context.req.json();",
+		],
+		valid: [
+			"return context.text('ok');",
+			"return context.json({ ok: true });",
+			"const reader = response.body.getReader();",
+		],
+	},
+	{
 		rule: "no-config-teardown",
 		invalid: [
 			"afterEach(() => { vi.restoreAllMocks(); });",
@@ -251,5 +279,32 @@ describe.concurrent("multiline-exports", () => {
 		await expect(fix({ rule: "multiline-exports", source, signal })).resolves.toBe(
 			"const a = 1;\nconst b = 2;\nexport {\n\t//,\n\ta,\n\tb,\n};\n",
 		);
+	});
+});
+
+describe("the lint config", () => {
+	const config = readFileSync(join(import.meta.dirname, "..", ".oxlintrc.json"), "utf8");
+
+	it("turns on each rule of the plugin", ({ expect }) => {
+		const off = Object.keys(plugin.rules).filter(
+			(rule) => !new RegExp(`"app-server/${rule}": "error"`, "u").test(config),
+		);
+
+		expect(off).toStrictEqual([]);
+	});
+
+	it("gives a reason for each rule that it turns off", ({ expect }) => {
+		let blockReason = false;
+		const unexplained = config.split("\n").flatMap((line) => {
+			// Why a block: one `// Why` comment can explain the rules under it, up to a blank line.
+			if (line.trim() === "" || line.trim() === "{") {
+				blockReason = false;
+			} else if (/^\s*\/\/ Why/u.test(line)) {
+				blockReason = true;
+			}
+			return /": "off"/u.test(line) && !line.includes("//") && !blockReason ? [line.trim()] : [];
+		});
+
+		expect(unexplained).toStrictEqual([]);
 	});
 });

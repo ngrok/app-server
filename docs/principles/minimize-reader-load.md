@@ -14,6 +14,6 @@ Write code and prose that a reader understands in one pass. Choose plain names, 
 - A plugin whose effect depends on a stage that the reader cannot see from its call site.
 - A sentence with two independent ideas, or a condition at its end.
 
-**In this repo:** [AGENTS.md § Rules](../../AGENTS.md#rules) and the [`simplified-technical-english` skill](../../.claude/skills/simplified-technical-english/SKILL.md).
+**In this repo:** [AGENTS.md](../../AGENTS.md#what-no-check-catches) and the [`simplified-technical-english` skill](../../.claude/skills/simplified-technical-english/SKILL.md).
 
-**Enforced by:** oxfmt; oxlint with `app-server/descriptive-names`, `app-server/no-boolean-positional-param`, and `eslint/max-params`; review for the rest.
+**Enforced by:** oxfmt; oxlint with `app-server/descriptive-names`, `app-server/no-boolean-positional-param`, `app-server/plain-words`, and `eslint/max-params`; `test/docs.test.ts` checks the repo markdown for the same banned words; review for the rest.

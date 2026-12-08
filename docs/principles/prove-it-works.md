@@ -19,9 +19,9 @@ Before you report a change as done, run the checks that would catch it if it wer
 
 **In this repo:**
 
-- [AGENTS.md § Before you finish](../../AGENTS.md#before-you-finish).
+- `pnpm run check` runs each check that the changed files need, and fails when one fails.
 - `pnpm run test:runtimes` runs the built CLI on Node, Bun, and Deno. Build first.
 - For a change that a client sees, build the package, run `app-server serve` on a fixture, and send a request with `curl -i`. Stop the server after.
 - `test/docs.test.ts` type-checks each `ts` example of the README, runs the auth example, and compares the log table, the plugin names, and the install line with the code.
 
-**Enforced by:** the Vibe Check CI workflow. It runs format, lint, typecheck, tests, the build, and the runtime check. `test/docs.test.ts` fails for a README example that does not compile.
+**Enforced by:** `pnpm run check`, and the Vibe Check CI workflow. CI runs format, lint, typecheck, tests, the build, the runtime check, and the changeset check. `test/docs.test.ts` fails for a README example that does not compile.

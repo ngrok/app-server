@@ -12,6 +12,6 @@ Split work into steps that each end in a state you can check. Finish and verify 
 - A first test run after twenty edits.
 - A commit that does not build on its own.
 
-**In this repo:** [AGENTS.md § Before you finish](../../AGENTS.md#before-you-finish) sets when to run the checks.
+**In this repo:** run `pnpm run check` at the end of each step, not only at the end of the change.
 
 **Enforced by:** review.

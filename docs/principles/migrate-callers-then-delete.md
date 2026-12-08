@@ -14,4 +14,4 @@ When you replace an API, move every caller to the new one, then remove the old o
 
 **In this repo:** the package is `0.x`, so a breaking change is a `minor`, and its changeset shows the app the change with a before and an after. The callers in this repo are the tests, the fixtures under `test/fixtures`, and the README examples.
 
-**Enforced by:** review.
+**Enforced by:** `pnpm run check`, which rejects a `major` changeset; review for the rest.

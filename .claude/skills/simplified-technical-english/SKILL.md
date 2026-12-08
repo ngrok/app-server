@@ -16,7 +16,7 @@ These rules are [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical E
 - **One word, one meaning, within one file.** `stage`, `plugin`, and `middleware` in one paragraph read as three things.
 - **Match the code.** Write an identifier with its exact name and casing, in backticks: `createServer`, `etagPart`, `X-Request-Id`. No word rule reaches inside a backtick span.
 - **Prefer the short common word:** `use`, `get`, `set`, `add`, `remove`, `keep`, `read`, `write`, `start`, `stop`, `send`.
-- **Never write** `utilize`, `facilitate`, `orchestrate`, `basically`, `essentially`, `comprehensive`, `robust`, `ensure`, `simply`, `seamless`, or `leverage`. For `ensure`, write `make sure`, or name the mechanism.
+- **Banned words and the em dash:** `app-server/plain-words` rejects them in comments, and `test/docs.test.ts` in the repo markdown. Each error names the word to write instead.
 - **Cut the hedges:** `it seems`, `arguably`, `might possibly`, `should probably`. Keep `must`, `can`, `may`, `never`, and `always`.
 - **Cap a noun stack at three words.** A backticked identifier counts as one word.
 - **Spell out an abbreviation on first use in the file**, unless it is common: `HTTP`, `URL`, `API`, `TLS`, `JSON`, `HTML`, `CSS`, `SSR`, `SPA`, `CDN`, `CLI`, `ID`, `ETag`, `CSP`, `CORS`, `HMR`, `I/O`.
@@ -27,7 +27,6 @@ These rules are [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical E
 - **Use simple tenses:** present, past, future, imperative, infinitive. Never use an `-ing` form as the main verb.
 - **Put one idea in each sentence.** When both halves stand alone, split the sentence.
 - **Put the condition first.** Write `If the deadline passes, the listener closes each socket.`
-- **Replace an em-dash aside** with a parenthesis, a colon, a comma, or its own sentence.
 - **Do not drop words to shorten.** Keep the articles, subjects, and verbs. A fragment is correct only in a list item, in a JSDoc summary that names a thing, and in a `Why <topic>:` label.
 - **Three or more parallel items make a list.**
 - **Length is a smell, not a gate.** Procedural text (a commit subject, a step) stays near 20 words, and descriptive text near 25. The limits do not reach `.changeset/*.md`.
@@ -61,10 +60,10 @@ These rules are [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical E
 
 Before you return text, read it for:
 
-- a banned word, a hedge, or a noun stack over three words
+- a hedge, or a noun stack over three words
 - the passive voice where the actor is known, a compound tense, or an `-ing` form as the main verb
-- an em-dash aside, a sentence with two ideas, or a condition at the end
+- a sentence with two ideas, or a condition at the end
 - a comment that restates the code, or one that is over two sentences
 - a reference to a previous state that the reader cannot see
 
-Fix what you find. Report the check in the `Conventions pass:` note that [AGENTS.md](../../../AGENTS.md#before-you-finish) requires.
+Fix what you find. Then run `pnpm run check`.

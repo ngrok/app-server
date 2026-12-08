@@ -12,6 +12,6 @@ Load only what the task needs, and keep each always-loaded file small. Link to a
 - A fact that a command can answer, such as a version or a dependency list.
 - A README section copied into an agent doc instead of a link to it.
 
-**In this repo:** [AGENTS.md § Route by task](../../AGENTS.md#route-by-task).
+**In this repo:** [AGENTS.md](../../AGENTS.md#what-no-check-catches) holds only what `pnpm run check` cannot catch. `scripts/check.ts` picks the checks for the changed files, so no doc lists them.
 
 **Enforced by:** review.

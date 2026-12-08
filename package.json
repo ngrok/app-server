@@ -76,6 +76,7 @@
     "build": "tsdown",
     "bench": "node ./test/bench.ts",
     "changeset": "changeset",
+    "check": "node ./scripts/check.ts",
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
     "lint": "oxlint --type-aware --deny-warnings",
