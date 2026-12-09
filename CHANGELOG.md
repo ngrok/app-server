@@ -1,5 +1,13 @@
 # @ngrok/app-server
 
+## 0.6.0
+
+### Minor Changes
+
+- [#112](https://github.com/ngrok/app-server/pull/112) [`f2e5878`](https://github.com/ngrok/app-server/commit/f2e58780d57e0cb37aee4f35cd041fe2aad2c3d0) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Require Node 26.15.0 or later. Node 26.15.0 is a security release on the 26 LTS line. An app on an earlier Node 26 release must move to 26.15.0 or later.
+  
+  Before: `"engines": { "node": "^26.0.0" }`. After: `"engines": { "node": "^26.15.0" }`.
+
 ## 0.5.6
 
 ### Patch Changes
