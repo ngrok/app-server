@@ -3,6 +3,7 @@
 // - `node scripts/check.ts` formats the code, then runs lint, typecheck, the tests, and the
 //   checks that the changed files need: the runtime check and the browser check.
 // - `node scripts/check.ts --changeset-only --base <ref>` checks only the changesets. CI runs it.
+// - `--no-readme` skips the README check, for a change that alters no documented behavior.
 //
 // Why one command: a check that runs on its own beats a doc that lists when to run it.
 import { spawnSync } from "node:child_process";
@@ -10,7 +11,11 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const { values: options } = parseArgs({
-	options: { base: { type: "string" }, "changeset-only": { type: "boolean", default: false } },
+	options: {
+		base: { type: "string" },
+		"changeset-only": { type: "boolean", default: false },
+		"no-readme": { type: "boolean", default: false },
+	},
 });
 
 /** The output of `git` with `args`, or `undefined` when it fails. */
@@ -53,6 +58,29 @@ function changesetProblems(): string[] {
 	return problems;
 }
 
+/**
+ * A problem when the changes edit a JSDoc in `src/` and not the README. Why a JSDoc: a change to a
+ * contract changes its JSDoc, and the README documents each contract for the app developer. Each
+ * feature and fix in the history of this repo that edited a JSDoc also edited the README.
+ */
+function readmeProblem(): string | undefined {
+	if (options["no-readme"] || changed.includes("README.md")) {
+		return undefined;
+	}
+	const sources = changed.filter((path) => /^src\/.*(?<!\.test)\.ts$/u.test(path));
+	if (sources.length === 0) {
+		return undefined;
+	}
+	const diff = git(["diff", base, "--", ...sources]) ?? "";
+	const untracked = sources.filter((path) => added.has(path) && !diff.includes(`b/${path}`));
+	const jsdoc =
+		/^[+-]\s*\*(?: |$)/mu.test(diff) ||
+		untracked.some((path) => /^\s*\/\*\*/mu.test(readFileSync(path, "utf8")));
+	return jsdoc
+		? `The changes to ${sources.join(", ")} edit a JSDoc, so update the README section that documents it. If the change alters no documented behavior, run with \`--no-readme\`.`
+		: undefined;
+}
+
 /** Each pnpm script to run, in order, for the changed files. */
 function scripts(): string[] {
 	const all = ["fmt", "lint", "typecheck", "test"];
@@ -85,6 +113,11 @@ for (const problem of changesetProblems()) {
 	failed.push("changeset");
 }
 if (!options["changeset-only"]) {
+	const problem = readmeProblem();
+	if (problem != null) {
+		process.stderr.write(`✗ README: ${problem}\n`);
+		failed.push("README");
+	}
 	for (const script of scripts()) {
 		process.stdout.write(`\n▶ pnpm run ${script}\n`);
 		if (spawnSync("pnpm", ["run", script], { stdio: "inherit" }).status !== 0) {

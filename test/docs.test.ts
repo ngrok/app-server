@@ -1,5 +1,5 @@
-// Why: the north star and the principles steer each change only while each list that names them
-// agrees with its source and each link opens.
+// Why: the README and the agent guide steer each change only while each example compiles, each list
+// agrees with the code, and each link opens.
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
@@ -33,13 +33,6 @@ function section(markdown: string, heading: string): string {
 	return start === -1 ? "" : markdown.slice(start, end === -1 ? undefined : end);
 }
 
-/** The bold names of the list items of `markdown`, such as `Correct` for `- **Correct:** …`. */
-function boldItems(markdown: string): string[] {
-	return [...markdown.matchAll(/^- \*\*(?<name>[^*:]+):\*\*/gmu)].map(
-		(match) => match.groups?.name ?? "",
-	);
-}
-
 /** The GitHub anchor of each heading of `markdown`, such as `check-your-work` for `## Check your work`. */
 function headingSlugs(markdown: string): Set<string> {
 	return new Set(
@@ -52,42 +45,9 @@ function headingSlugs(markdown: string): Set<string> {
 	);
 }
 
-const goals = [...read("docs/north-star.md").matchAll(/^## (?<name>.+)$/gmu)]
-	.map((match) => match.groups?.name ?? "")
-	.filter((name) => name !== "How to use the goals");
-
-describe("the north star", () => {
-	it("has six goals", () => {
-		expect(goals).toHaveLength(6);
-	});
-
-	it("lists the same goals in AGENTS.md and in the PR template", () => {
-		expect(boldItems(section(read("AGENTS.md"), "North star"))).toStrictEqual(goals);
-		expect(
-			boldItems(section(read(".github/pull_request_template.md"), "North star")),
-		).toStrictEqual(goals);
-	});
-});
-
-describe("the principles", () => {
-	it("lists each principle file in AGENTS.md", () => {
-		const listed = section(read("AGENTS.md"), "Principles");
-		const files = readdirSync(join(root, "docs/principles")).filter(
-			(name) => name.endsWith(".md") && name !== "README.md",
-		);
-
-		expect(files.filter((name) => !listed.includes(`./docs/principles/${name}`))).toStrictEqual([]);
-	});
-
-	it("has a file and a heading for each relative link in AGENTS.md, docs, and skills", () => {
-		const docs = [
-			"AGENTS.md",
-			...["docs", ".claude/skills"].flatMap((directory) =>
-				readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
-					.filter((name) => name.endsWith(".md"))
-					.map((name) => join(directory, name)),
-			),
-		];
+describe("the agent guide", () => {
+	it("has a file and a heading for each relative link in AGENTS.md and the README", () => {
+		const docs = ["AGENTS.md", "README.md"];
 		const broken = docs.flatMap((doc) =>
 			[...read(doc).matchAll(/\]\((?<target>\.{1,2}\/[^)#\s]+)(?:#(?<anchor>[^)\s]+))?\)/gu)]
 				.filter(({ groups }) => {
@@ -112,11 +72,9 @@ describe("the repo prose", () => {
 		const docs = [
 			"AGENTS.md",
 			"README.md",
-			...["docs", ".changeset", ".claude/skills"].flatMap((directory) =>
-				readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
-					.filter((name) => name.endsWith(".md"))
-					.map((name) => join(directory, name)),
-			),
+			...readdirSync(join(root, ".changeset"))
+				.filter((name) => name.endsWith(".md"))
+				.map((name) => join(".changeset", name)),
 		];
 		const found = docs.flatMap((doc) =>
 			read(doc)
