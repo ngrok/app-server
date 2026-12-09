@@ -22,7 +22,7 @@ aqua.github_attestations = false
 # The other runtimes of `pnpm run test:runtimes` and `pnpm run bench`. CI installs only these two
 # in the jobs that need them.
 "aqua:oven-sh/bun" = "1.4.5"
-"aqua:denoland/deno" = "2.9.8"
+"aqua:denoland/deno" = "2.9.9"
 
 [env]
 # Make node_modules/.bin available to `mise x --` and to shells that activate mise.

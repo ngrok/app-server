@@ -101,7 +101,7 @@
     "@types/node": "26.6.11",
     "@vitejs/plugin-react": "6.3.1",
     "happy-dom": "20.14.6",
-    "hono": "4.13.23",
+    "hono": "4.13.24",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
@@ -109,9 +109,9 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router": "8.5.3",
-    "tsdown": "0.23.8",
+    "tsdown": "0.23.9",
     "typescript": "7.0.2",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "vitest": "5.1.2",
     "zod": "4.6.7"
   },
@@ -135,5 +135,5 @@
   "engines": {
     "node": "^26.0.0"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.28.0"
 }
