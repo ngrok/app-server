@@ -31,6 +31,9 @@ export const appServerContext = createContext<RequestContext>({
 /** The Hono context of the request, for {@link recordRoutePattern}. */
 const honoContext = createContext<Context<AppServerEnv>>();
 
+/** The errors that React Router gave to `handleError` in the request. */
+const caughtErrors = createContext<unknown[]>();
+
 /**
  * Sets `routePattern` on the Hono context to the route pattern that React
  * Router matched, such as `/domains/:domainId`, so the access log writes
@@ -66,12 +69,12 @@ function withRoutePattern(build: ServerBuild): ServerBuild {
 }
 
 /**
- * `build` with a `handleError` that gives each server error of React Router to
- * `reportFrameworkError`.
+ * `build` with a `handleError` that keeps each error of React Router in
+ * {@link caughtErrors}, for `reportFrameworkError`.
  *
- * The errors come from a loader, an action, a render, or a streamed promise.
- * Then the hook does what the app's `handleError` does, or what React Router
- * does with none: it writes the error to the console unless the client left.
+ * The errors come from a loader, an action, or a render. Then the hook does
+ * what the app's `handleError` does, or what React Router does with none: it
+ * writes the error to the console unless the client left.
  */
 function withFrameworkErrors(build: ServerBuild): ServerBuild {
 	const handleError: HandleErrorFunction =
@@ -89,15 +92,12 @@ function withFrameworkErrors(build: ServerBuild): ServerBuild {
 			module: {
 				...build.entry.module,
 				handleError: (error, args) => {
-					// Why unwrap: React Router gives its own errors in an error response, such as a 500 for an
-					// action with no handler. Why not a 4xx or a thrown `data()`: each one answers the client.
+					// Why unwrap: React Router gives its own errors in an error response, such as a 404 for a
+					// path that no route matches. Why not each error response: a thrown `data()` has no error.
 					const isResponse = isRouteErrorResponse(error);
 					const thrown: unknown = isResponse && "error" in error ? error.error : error;
-					if (
-						(!isResponse || (thrown != null && error.status >= 500)) &&
-						args.context instanceof RouterContextProvider
-					) {
-						args.context.get(honoContext).get("reportFrameworkError")?.(thrown);
+					if ((!isResponse || thrown != null) && args.context instanceof RouterContextProvider) {
+						args.context.get(caughtErrors).push(thrown);
 					}
 					handleError(error, args);
 				},
@@ -154,7 +154,18 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 			const routerContext = new RouterContextProvider();
 			routerContext.set(appServerContext, requestContextValues(context));
 			routerContext.set(honoContext, context);
-			return handler(request, routerContext);
+			const caught: unknown[] = [];
+			routerContext.set(caughtErrors, caught);
+			const response = await handler(request, routerContext);
+			// Why the status: React Router also gives `handleError` an error that answers a 4xx, such as
+			// a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
+			// `handleError` before it returns the response.
+			if (response.status >= 500) {
+				for (const error of caught) {
+					context.get("reportFrameworkError")?.(error);
+				}
+			}
+			return response;
 		},
 	};
 }

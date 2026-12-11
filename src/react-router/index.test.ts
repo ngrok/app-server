@@ -1,4 +1,4 @@
-import { RouterContextProvider } from "react-router";
+import { data, RouterContextProvider } from "react-router";
 import type { HandleDocumentRequestFunction, ServerBuild } from "react-router";
 import { describe, expect, it } from "vitest";
 import { accessLog } from "../core/plugins/access-log.js";
@@ -142,6 +142,19 @@ describe("runtime", () => {
 				},
 			} as unknown as RouteModule,
 		};
+		build.routes.form = {
+			id: "form",
+			parentId: "root",
+			path: "form",
+			module: {
+				default: () => null,
+				// Why: React Router gives `handleError` the bare `Error` of a thrown `data()`, and answers 422.
+				action: () => {
+					// oxlint-disable-next-line typescript/only-throw-error -- React Router answers a thrown `data()` with its status.
+					throw data(new Error("invalid name"), { status: 422 });
+				},
+			},
+		};
 		const events: AppErrorEvent[] = [];
 		const framework = runtime(build, { mode: "production" });
 		const { request } = await testServer({
@@ -159,8 +172,16 @@ describe("runtime", () => {
 		const failedNull = await request("/api/null");
 		// Why: React Router gives a path that no route matches to handleError as a 404.
 		const missing = await request("/nothing/here");
+		const invalid = await request("/form.data", { method: "POST" });
+		// Why: React Router gives `handleError` an `Error` for a cross-origin form post, and answers 400.
+		const crossOrigin = await request("/form.data", {
+			method: "POST",
+			headers: { Origin: "https://elsewhere.example" },
+		});
 
-		expect([failed.status, failedNull.status, missing.status]).toStrictEqual([500, 500, 404]);
+		expect(
+			[failed, failedNull, missing, invalid, crossOrigin].map(({ status }) => status),
+		).toStrictEqual([500, 500, 404, 422, 400]);
 		expect(
 			events.map((event) => event.side === "server" && [event.source, event.route, event.message]),
 		).toStrictEqual([
