@@ -10,6 +10,11 @@ type ServedApps = {
 		handle: (entry: AppServerEntry) => Promise<Result>,
 	) => Promise<Result>;
 	/**
+	 * Tracks an entry that loaded with no request, so that its app stops as an
+	 * app that took a request does. Why: the module-level code of the entry ran.
+	 */
+	hold: (entry: AppServerEntry) => void;
+	/**
 	 * At exit: aborts `shutdownSignal()` and runs the `onShutdown` hooks of each
 	 * app still held. Resolves when the hooks finish or pass the deadline.
 	 */
@@ -26,6 +31,8 @@ type ServedApps = {
 export function servedApps(): ServedApps {
 	let current: ServedApp | undefined;
 	const served = new Set<ServedApp>();
+	/** Whether `stopAll` ran. An entry that loads after it stops at once. */
+	let stopping = false;
 	// Why keep the app until its hooks settle: `stopAll` must wait for hooks that already run.
 	// `stopPlugins` runs the hooks once, so a second call only waits.
 	const retire = async (app: ServedApp) => {
@@ -36,6 +43,24 @@ export function servedApps(): ServedApps {
 		}
 	};
 	return {
+		hold: (entry) => {
+			// Why each tracked app: an app that a newer app replaced can still answer a request.
+			if ([...served].some((app) => app.entry.app === entry.app)) {
+				return;
+			}
+			const app = { entry, pending: 0, replaced: stopping || current != null };
+			// Why in `served`: `stopAll` then waits for the hooks of an app that stops here.
+			served.add(app);
+			if (!app.replaced) {
+				current = app;
+				return;
+			}
+			// Why stop it: a request took a newer app, or the server stops, so no request comes for it.
+			if (stopping) {
+				entry.abortShutdownSignal();
+			}
+			void retire(app);
+		},
 		serve: async (entry, handle) => {
 			if (current?.entry.app === entry.app) {
 				current.entry = entry;
@@ -61,6 +86,7 @@ export function servedApps(): ServedApps {
 			}
 		},
 		stopAll: async () => {
+			stopping = true;
 			await Promise.all(
 				Array.from(served, async (app) => {
 					app.entry.abortShutdownSignal();

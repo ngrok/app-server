@@ -522,6 +522,66 @@ async function checkStartHttpsOff(): Promise<void> {
 }
 
 /**
+ * `app-server start` loads the server entry when it listens, with no request. A stop signal
+ * before the first request aborts `shutdownSignal()`, and a load that fails at listen does not
+ * stay for the first request.
+ */
+async function checkStartEntryAtListen(): Promise<void> {
+	// Why an empty `BROWSER`: for `server.open`, Vite sends a request of its own to the page, and
+	// that request loads the entry. Why `ENTRY_FAILS_ONCE`: the parent's value must not reach a child.
+	const env = { HOST: "127.0.0.1", DEV_HTTPS: "false", BROWSER: "", ENTRY_FAILS_ONCE: "0" };
+	const loaded = startServer("node", [cliPath, "start", "--port", "0"], { cwd: devDirectory, env });
+	try {
+		await loaded.url;
+		await waitFor(
+			async () => loaded.lines.some((line) => line.message === "entry loaded"),
+			"`start` loads the server entry when it listens, before the first request",
+		);
+		// Why: the `exit` event can come before the last stdout line.
+		const stdoutEnded = new Promise<void>((resolve) => {
+			loaded.child.stdout.once("end", resolve);
+		});
+		const exitCode = exited(loaded.child, 5_000);
+		loaded.child.kill("SIGINT");
+		assert.equal(await exitCode, 0, "`start` exits on a stop signal before the first request");
+		await stdoutEnded;
+		assert.ok(
+			loaded.lines.some((line) => line.message === "entry saw shutdown"),
+			"a stop signal before the first request aborts `shutdownSignal()` of the entry that loaded",
+		);
+	} finally {
+		loaded.child.kill("SIGKILL");
+	}
+	const failed = startServer("node", [cliPath, "start", "--port", "0"], {
+		cwd: devDirectory,
+		env: { ...env, ENTRY_FAILS_ONCE: "1" },
+	});
+	try {
+		const base = await failed.url;
+		await waitFor(
+			async () => failed.lines.some((line) => line.message === "entry failed"),
+			"`start` loads the server entry when it listens, also one that fails",
+		);
+		const page = await fetch(new URL("/", base));
+		assert.equal(
+			await page.text(),
+			"rendered",
+			"the first request loads again an entry whose load at listen failed",
+		);
+		assert.deepEqual(
+			failed.lines
+				.filter((line) => line.message === "entry loaded")
+				.map((line) => line.siblingLoads),
+			[1],
+			"a module that loaded before the failure does not run again",
+		);
+		process.stdout.write("ok node start loads the entry at listen\n");
+	} finally {
+		failed.child.kill("SIGKILL");
+	}
+}
+
+/**
  * The source of a script that imports the module at the URL `module`. It then writes each module
  * specifier that the process resolved, with `import` or `require`, as one log line.
  */
@@ -984,6 +1044,7 @@ for (const runtime of selected.length > 0 ? selected : Object.keys(commands)) {
 	if (runtime === "node") {
 		await checkStart();
 		await checkStartHttpsOff();
+		await checkStartEntryAtListen();
 		await checkLoadedModules();
 	}
 	await checkReactRouter(runtime);

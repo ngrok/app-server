@@ -9,15 +9,19 @@ import { requestListener } from "../node/response-writer.js";
 import { parsePort } from "../node/tcp.js";
 import { SERVER_ENTRY_ID } from "../vite/entry-source.js";
 import { devUrlLines, devUrls } from "./dev-urls.js";
+import { forgetFailedLoads } from "./forget-failed-loads.js";
 import { loadEntry } from "./load-entry.js";
 import { servedApps } from "./served-apps.js";
 import { boundPort, listenFromPort } from "./start-port.js";
 
 /**
  * Runs the app in development: the same pipeline as production, with Vite in
- * middleware mode inside it. Each request loads the server entry through
- * Vite's SSR runner, so an edit to a route or to the app's `server.ts` applies
- * at once. HMR shares the port. Vite's plugins get the CLI's HTTP server as
+ * middleware mode inside it.
+ *
+ * Each request loads the server entry through Vite's SSR runner, so an edit to
+ * a route or to the app's `server.ts` applies at once. The first load starts
+ * when the server listens, so the first request waits only for the rest of it.
+ * HMR shares the port. Vite's plugins get the CLI's HTTP server as
  * `server.httpServer`, and its URLs as `server.resolvedUrls`.
  *
  * The port is `--port`, else `PORT`, else Vite's `server.port`. When that port is in use, the
@@ -112,6 +116,13 @@ export async function start(): Promise<void> {
 			);
 		},
 	});
+	// Why now: the first request then waits only for the rest of the import of the server entry.
+	// Why hold it: the module-level code of the entry ran, and a stop signal can come before a request.
+	const runner = ssrRunner();
+	void runner
+		.import(SERVER_ENTRY_ID)
+		.then(loadEntry)
+		.then(apps.hold, async () => forgetFailedLoads(runner, SERVER_ENTRY_ID));
 	logger.info("");
 	for (const line of devUrlLines(viteServer.resolvedUrls ?? { local: [], network: [] })) {
 		logger.info(line);
