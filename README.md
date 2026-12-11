@@ -308,6 +308,18 @@ createServer({
 });
 ```
 
+Compression is the largest cost of the server for a rendered page. We measured the 6.7 KB streamed page `/endpoints` of the ebi app fixture, with `defaultPlugins()` and a CSP, with `oha -z 10s -c 200 --no-tui http://127.0.0.1:<port>/endpoints` (`oha` 1.17), after a warm-up of 2 s. `oha` sends `Accept-Encoding: gzip, compress, deflate, br`, so `streaming-compress` sent brotli. The server ran as one process on Node.js 26.14 on Linux, with 8 vCPUs. With `streaming-compress`, each request cost 1.39 ms of CPU, and the server sent 1,351–1,373 requests per second. Without it, each request cost 0.84–0.86 ms, and the server sent 1,574–1,620 requests per second, with 15% less peak resident memory. With no plugins, each request cost 0.78 ms, which is mostly the React render.
+
+Behind an ngrok endpoint, the [`compress-response`](https://ngrok.com/docs/traffic-policy/actions/compress-response) action of the Traffic Policy can compress each response at the edge. It streams, so a page shell still goes out at once. It skips a response that is encoded already, so a static file still gets the brotli copy from the build. Allow only gzip. The edge makes a new encoder for each response, at level 6. On the same page, edge gzip adds about 0.46 ms of proxy CPU for each request, and edge brotli adds about 2.6 ms and about 300 MB of memory under load. So edge brotli costs more than the brotli of `streaming-compress`. With gzip, the total CPU stays about the same, the server process does less work, and the body is about 6% larger than with brotli:
+
+```yaml
+on_http_response:
+  - actions:
+      - type: compress-response
+        config:
+          algorithms: ["gzip"]
+```
+
 Keep `assets` in the array, because it runs Vite in development.
 
 Two plugins of one option of `defaultPlugins()`, such as `defaultPlugins()` with a second `bodyLimit()`, stop startup. The check covers the plugins of the options `health`, `requestId`, `accessLog`, `securityHeaders`, `bodyLimit`, `noindex`, `buildId`, `contentSecurityPolicy`, `env`, `trailingSlash`, and `prerendered`. It does not cover `redirects()`, because a second table is valid. Two copies do not act as one: a value that the app gave is lost, or both act, such as two trailing-slash redirects that loop. Use the option. To put your own copy at another place, turn the option off with `false`, as `health`, `securityHeaders`, `bodyLimit`, and `buildId` allow, or filter the default out of the list by its `name`.
