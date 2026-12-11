@@ -199,8 +199,14 @@ describe("runtime", () => {
 		build.entry.module.handleDataRequest = (_response, { request: incoming }) => {
 			// Why: the pipeline answers an error with a 4xx `status` with that 4xx, so the loader error
 			// is no server failure.
-			throw new URL(incoming.url).searchParams.has("invalid")
-				? new HTTPException(422)
+			const { searchParams } = new URL(incoming.url);
+			if (searchParams.has("invalid")) {
+				throw new HTTPException(422);
+			}
+			// Why: the default `onError` answers 500 for an error that is no `HTTPException`, whatever its
+			// `status`, so the loader error is a server failure.
+			throw searchParams.has("throttled")
+				? Object.assign(new Error("upstream throttled"), { status: 429 })
 				: new Error("data hook failed");
 		};
 		build.routes.item = {
@@ -227,16 +233,72 @@ describe("runtime", () => {
 			render: framework.fetch,
 		});
 
-		const response = await request("/item.data");
-		const invalid = await request("/item.data?invalid");
+		const statuses: number[] = [];
+		for (const path of ["/item.data", "/item.data?invalid", "/item.data?throttled"]) {
+			const response = await request(path);
+			// Why read: the adapter reports when the response is sent.
+			await response.text();
+			statuses.push(response.status);
+		}
 
-		expect([response.status, invalid.status]).toStrictEqual([500, 422]);
+		expect(statuses).toStrictEqual([500, 422, 500]);
 		expect(
 			events.map((event) => event.side === "server" && [event.source, event.message]),
 		).toStrictEqual([
-			["framework", "db down"],
 			["pipeline", "data hook failed"],
+			["framework", "db down"],
+			["framework", "db down"],
 		]);
+	});
+
+	it("gives the errors plugin a loader error that comes after a route middleware answered with a 5xx", async () => {
+		const gate = Promise.withResolvers<undefined>();
+		const handled = Promise.withResolvers<unknown>();
+		const build = documentBuild();
+		build.entry.module.handleError = (error) => {
+			handled.resolve(error);
+		};
+		let loading: Promise<unknown> | undefined;
+		build.routes.slow = {
+			id: "slow",
+			parentId: "root",
+			path: "slow",
+			module: {
+				default: () => null,
+				// Why: a timeout middleware answers before the loader ends.
+				middleware: [
+					async (_args, next) => {
+						loading = next();
+						return new Response("timeout", { status: 504 });
+					},
+				],
+				loader: async () => {
+					await gate.promise;
+					throw new Error("db timed out");
+				},
+			},
+		};
+		const events: AppErrorEvent[] = [];
+		const framework = runtime(build, { mode: "production" });
+		const { request } = await testServer({
+			plugins: [
+				errors({
+					sink: (event) => {
+						events.push(event);
+					},
+				}),
+			],
+			render: framework.fetch,
+		});
+
+		const response = await request("/slow.data");
+		await response.text();
+		gate.resolve(undefined);
+		await handled.promise;
+		await loading?.catch(() => undefined);
+
+		expect(response.status).toBe(504);
+		expect(events.map((event) => event.message)).toStrictEqual(["db timed out"]);
 	});
 
 	it("gives the client the build's route manifest, so the route pattern middleware adds no client request", async () => {

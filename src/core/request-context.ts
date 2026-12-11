@@ -225,11 +225,16 @@ export function bindRequestScope<Args extends unknown[]>(
 ): (...args: Args) => void {
 	const store = activeStore();
 	const scope = store?.get();
-	if (scope == null) {
+	if (store == null || scope == null) {
 		return work;
 	}
+	// Why a snapshot when the host has one: the app's own stores, such as one for a tenant, must
+	// hold the values of this request too.
+	const run =
+		store.snapshot?.() ??
+		(<Result>(inner: () => Result) => withRequestContext(store, scope, inner));
 	return (...args) => {
-		withRequestContext(store, scope, () => {
+		run(() => {
 			work(...args);
 		});
 	};

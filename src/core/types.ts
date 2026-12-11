@@ -157,6 +157,12 @@ export type RequestStore = {
 	run: <Result>(value: RequestScope, work: () => Result) => Result;
 	/** The stored value of the request that runs, else `undefined`. */
 	get: () => RequestScope | undefined;
+	/**
+	 * Captures each store of the async context that runs now, such as with
+	 * `AsyncLocalStorage.snapshot()`. Work that the result runs reads the
+	 * values of each store as they were at the capture.
+	 */
+	snapshot?: () => <Result>(work: () => Result) => Result;
 };
 
 /** What went out for a response, when it ends or its client goes away. */

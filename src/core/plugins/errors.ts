@@ -462,16 +462,18 @@ export function errors({
 		const reportError = bindRequestScope((error: unknown) => {
 			// Why each error: the client left, so the error is no failure. A host does not tell the abort
 			// apart from an error that it causes, such as the `ECONNRESET` of a body read on Node.
-			// Why the status first: `asError` keeps a value that is not an `Error` only as its `cause`.
-			if (
-				context.req.raw.signal.aborted ||
-				(typeof error === "object" && error != null && Number(Reflect.get(error, "status")) < 500)
-			) {
+			if (context.req.raw.signal.aborted) {
 				return;
 			}
 			// Why catch: the framework calls this in its own error hook, so a `filter` that throws must not
 			// stop the app's handler or the answer. The log gets the line that a throwing filter gives.
 			try {
+				// Why the status first: `asError` keeps a value that is not an `Error` only as its `cause`.
+				const status: unknown =
+					typeof error === "object" && error != null ? Reflect.get(error, "status") : undefined;
+				if (typeof status === "number" && status >= 400 && status < 500) {
+					return;
+				}
 				report(context, [{ error: asError(error), source: "framework" }]);
 			} catch (error_) {
 				context.get("logger").error("unhandled error", { error: asError(error_) });
@@ -482,6 +484,11 @@ export function errors({
 			outer?.(error);
 		});
 		await next();
+		// Why: a later report of the parent, such as of a fallback page, is not an error of the sub-app.
+		// A body of the sub-app keeps the reporter that it read.
+		if (outer != null) {
+			context.set("reportFrameworkError", outer);
+		}
 		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure.
 		if (context.error != null && context.res.status >= 500 && !context.req.raw.signal.aborted) {
 			report(context, [{ error: context.error, source: "pipeline" }]);

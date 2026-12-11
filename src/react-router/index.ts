@@ -7,6 +7,7 @@ import {
 } from "react-router";
 import type { HandleErrorFunction, MiddlewareFunction, ServerBuild } from "react-router";
 import { outsideLogger, requestContextValues } from "../core/request-context.js";
+import { onResponseSent } from "../core/response-edge.js";
 import type { AppServerEnv, FrameworkRuntime, Mode, RequestContext } from "../core/types.js";
 import { CONTENT_TYPES } from "./content-types.js";
 
@@ -31,8 +32,14 @@ export const appServerContext = createContext<RequestContext>({
 /** The Hono context of the request, for {@link recordRoutePattern}. */
 const honoContext = createContext<Context<AppServerEnv>>();
 
-/** The errors that React Router gave to `handleError` in the request. */
-const caughtErrors = createContext<unknown[]>();
+/**
+ * The errors that React Router gave to `handleError` in the request, and,
+ * once the request answered with a 5xx, the reporter of each later error.
+ */
+const caughtErrors = createContext<{
+	errors: unknown[];
+	report: ((error: unknown) => void) | undefined;
+}>();
 
 /**
  * Sets `routePattern` on the Hono context to the route pattern that React
@@ -97,7 +104,12 @@ function withFrameworkErrors(build: ServerBuild): ServerBuild {
 					const isResponse = isRouteErrorResponse(error);
 					const thrown: unknown = isResponse && "error" in error ? error.error : error;
 					if ((!isResponse || thrown != null) && args.context instanceof RouterContextProvider) {
-						args.context.get(caughtErrors).push(thrown);
+						const caught = args.context.get(caughtErrors);
+						if (caught.report == null) {
+							caught.errors.push(thrown);
+						} else {
+							caught.report(thrown);
+						}
 					}
 					handleError(error, args);
 				},
@@ -154,34 +166,38 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 			const routerContext = new RouterContextProvider();
 			routerContext.set(appServerContext, requestContextValues(context));
 			routerContext.set(honoContext, context);
-			const caught: unknown[] = [];
+			const caught: { errors: unknown[]; report: ((error: unknown) => void) | undefined } = {
+				errors: [],
+				report: undefined,
+			};
 			routerContext.set(caughtErrors, caught);
 			// Why the status: React Router also gives `handleError` an error that answers a 4xx, such as
-			// a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
-			// `handleError` before it returns the response.
-			const reportCaught = () => {
-				for (const error of caught) {
+			// a thrown `data()` with an `Error` or a cross-origin form post. Why each later error too: a
+			// route middleware can answer, such as with a 504, before its loader fails.
+			const reportFor = (status: number) => {
+				if (status < 500) {
+					return;
+				}
+				caught.report = (error) => {
 					context.get("reportFrameworkError")?.(error);
+				};
+				for (const error of caught.errors.splice(0)) {
+					caught.report(error);
 				}
 			};
+			let response: Response;
 			try {
-				const response = await handler(request, routerContext);
-				if (response.status >= 500) {
-					reportCaught();
-				}
-				return response;
+				response = await handler(request, routerContext);
 			} catch (error) {
-				// Why: a hook after `handleError`, such as `handleDataRequest`, threw. The pipeline answers
-				// a 4xx `status` on the error with that 4xx, and each other error with a 5xx.
-				if (!(
-					typeof error === "object" &&
-					error != null &&
-					Number(Reflect.get(error, "status")) < 500
-				)) {
-					reportCaught();
-				}
+				// Why the status that went out: a hook after `handleError`, such as `handleDataRequest`,
+				// threw, and the app's `onError` picks the answer.
+				onResponseSent(context, (sent) => {
+					reportFor(sent.status);
+				});
 				throw error;
 			}
+			reportFor(response.status);
+			return response;
 		},
 	};
 }

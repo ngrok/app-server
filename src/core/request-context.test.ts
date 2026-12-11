@@ -137,11 +137,17 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 		const ids = new Map<string, string | undefined>();
 		const seen: (string | undefined)[][] = [];
 		let reportA: ((error: unknown) => void) | undefined;
+		// Why: an app can keep its own request values, such as a tenant, in its own storage.
+		const tenant = new AsyncLocalStorage<string>();
 		const { request } = await serve({
 			plugins: [
+				{
+					name: "tenant",
+					middleware: async (context, next) => tenant.run(context.req.path, next),
+				},
 				errors({
 					sink: (event) => {
-						seen.push([event.path, requestContext()?.requestId]);
+						seen.push([event.path, requestContext()?.requestId, tenant.getStore()]);
 					},
 				}),
 			],
@@ -162,7 +168,7 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 		await (await request("/b")).text();
 
 		expect(ids.get("/a")).not.toBe(ids.get("/b"));
-		expect(seen).toStrictEqual([["/a", ids.get("/a")]]);
+		expect(seen).toStrictEqual([["/a", ids.get("/a"), "/a"]]);
 	});
 
 	it("gives the values of the request while its body streams, and after its response ends", async () => {
