@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { parseChangesetFile } from "@changesets/parse";
+import packageJson from "../package.json" with { type: "json" };
 
 const { values: options } = parseArgs({
 	options: {
@@ -21,7 +22,8 @@ const { values: options } = parseArgs({
 
 /** The lines of the output of `git` with `args`. Why it throws: a failed diff is not an empty one. */
 function gitLines(args: string[]): string[] {
-	const run = spawnSync("git", args, { encoding: "utf8" });
+	// Why `quotePath`: Git quotes a path with a non-ASCII name, so `src/` would not match it.
+	const run = spawnSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8" });
 	if (run.status !== 0) {
 		throw new Error(`git ${args.join(" ")} failed:\n${run.stderr}`);
 	}
@@ -31,18 +33,21 @@ function gitLines(args: string[]): string[] {
 // Why no fallback to `HEAD`: it would skip each commit of the branch and pass.
 const base = options.base ?? gitLines(["merge-base", "HEAD", "origin/main"])[0] ?? "HEAD";
 const untracked = gitLines(["ls-files", "--others", "--exclude-standard"]);
-const changed = [...gitLines(["diff", "--name-only", base]), ...untracked];
+// Why `--no-renames`: a rename lists only its new path, so a move out of `src/` would hide.
+const changed = [...gitLines(["diff", "--name-only", "--no-renames", base]), ...untracked];
 const added = new Set([
-	...gitLines(["diff", "--name-only", "--diff-filter=A", base]),
+	...gitLines(["diff", "--name-only", "--no-renames", "--diff-filter=A", base]),
 	...untracked,
 ]);
 
-/** Why these names: `@changesets/read` reads each top-level `.md` file but these. */
-const NOT_CHANGESETS = /^\.changeset\/(?:readme|agents|claude|gemini)\.md$/iu;
-
 /** True when `path` is a file that `@changesets/read` reads as a changeset. */
 function isChangeset(path: string): boolean {
-	return /^\.changeset\/[^./][^/]*\.md$/u.test(path) && !NOT_CHANGESETS.test(path);
+	// Why these names: the reader skips `README.md` in any case, and the agent docs by exact name.
+	return (
+		/^\.changeset\/(?:pre\/)?[^./][^/]*\.md$/u.test(path) &&
+		!/\/readme\.md$/iu.test(path) &&
+		!/\/(?:AGENTS|CLAUDE|GEMINI)\.md$/u.test(path)
+	);
 }
 
 /** Each problem with the changesets of the changes, such as a missing one. */
@@ -64,10 +69,16 @@ function changesetProblems(): string[] {
 function bumpProblems(path: string): string[] {
 	try {
 		const { releases } = parseChangesetFile(readFileSync(path, "utf8"));
-		// Why: the package is 0.x, so a breaking change is a `minor`. A `major` would publish 1.0.
-		return releases.some((release) => release.type === "major")
-			? [`${path} is a \`major\`. In 0.x, a breaking change is a \`minor\`.`]
-			: [];
+		return releases.flatMap((release) => {
+			// Why: the release job fails on a package that is not in the workspace.
+			if (release.name !== packageJson.name) {
+				return [`${path} names \`${release.name}\`, not \`${packageJson.name}\`.`];
+			}
+			// Why: the package is 0.x, so a breaking change is a `minor`. A `major` would publish 1.0.
+			return release.type === "major"
+				? [`${path} is a \`major\`. In 0.x, a breaking change is a \`minor\`.`]
+				: [];
+		});
 	} catch (error) {
 		return [`${path} does not parse: ${String(error)}`];
 	}
@@ -90,7 +101,7 @@ function readmeProblem(): string | undefined {
 	const unseen = sources.filter((path) => added.has(path) && !diff.includes(`b/${path}`));
 	// Why the opener too: a one-line JSDoc, such as `/** A log level. */`, has no `*` line.
 	const jsdoc =
-		/^[+-]\s*(?:\/\*\*|\*(?: |\/|$))/mu.test(diff) ||
+		/^[+-][ \t]*(?:\/\*\*|\*(?: |\/|$))/mu.test(diff) ||
 		unseen.some((path) => /^\s*\/\*\*/mu.test(readFileSync(path, "utf8")));
 	return jsdoc
 		? `The changes to ${sources.join(", ")} edit a JSDoc, so update the README section that documents it. If the change alters no documented behavior, run with \`--no-readme\`.`
@@ -103,13 +114,13 @@ function scripts(): string[] {
 	// Why these paths: a listener, shutdown, a stream, the CLI, and the build act differently on
 	// Node.js, Bun, and Deno, and only the built CLI shows it.
 	const runtimes = changed.some((path) =>
-		/^(?:src\/(?:node|cli|vercel|vite|react-router|tanstack-start)\/|src\/core\/(?:create-server|entry|shutdown|compression|event-stream|response-edge|plugins\/streaming-compress)|test\/(?:runtimes|harness|fixtures\/)|tsdown\.config|package\.json)/u.test(
+		/^(?:src\/(?:node|cli|vercel|vite|react-router|tanstack-start)\/|src\/core\/(?:create-server|entry|shutdown|compression|event-stream|response-edge|plugins\/(?:streaming-compress|body-limit))|test\/(?:runtimes|harness|fixtures\/)|tsdown\.config|package\.json|mise\.)/u.test(
 			path,
 		),
 	);
 	// Why: each browser has its own stack format, and only a real browser shows it.
 	const browsers = changed.some((path) =>
-		/^(?:src\/client\/(?:client-errors|browser)|src\/core\/(?:client-error-report|plugins\/errors)|test\/(?:browsers|harness|fixtures\/client-errors\/))/u.test(
+		/^(?:src\/client\/(?:client-errors|browser|index)|src\/core\/(?:client-error-report|plugins\/errors)|test\/(?:browsers|harness|fixtures\/client-errors\/))/u.test(
 			path,
 		),
 	);

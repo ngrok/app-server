@@ -45,8 +45,9 @@ const plainWords = {
 		return {
 			Program() {
 				for (const comment of context.sourceCode.getAllComments()) {
-					// Why without code spans: a comment can name an API, such as `tools.ensure()`.
-					for (const match of comment.value.replaceAll(/`[^`\n]*`/gu, "").matchAll(PLAIN_WORDS)) {
+					// Why without code: a comment can name an API, such as `tools.ensure()`.
+					const prose = comment.value.replaceAll(/```[\s\S]*?```|`[^`\n]*`/gu, "");
+					for (const match of prose.matchAll(PLAIN_WORDS)) {
 						const word = bannedWord(match);
 						context.report({
 							message:

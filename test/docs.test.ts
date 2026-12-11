@@ -56,7 +56,8 @@ describe("the agent guide", () => {
 		const docs = ["AGENTS.md", "README.md"];
 		const broken = docs.flatMap((doc) =>
 			[
-				...read(doc).matchAll(
+				// Why no fences: a link in a code example does not render.
+				...withoutFences(read(doc)).matchAll(
 					/\]\((?=[.#])(?<target>\.{1,2}\/[^)#\s]+)?(?:#(?<anchor>[^)\s]+))?\)/gu,
 				),
 			]

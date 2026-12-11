@@ -213,6 +213,7 @@ describe.concurrent.each([
 			'const message = "ensure";',
 			"// The insurance field.\nconst insurance = 1;",
 			"/** Call `tools.ensure()` first. */\nexport function f() {}",
+			"/**\n * @example\n * ```ts\n * await tools.ensure();\n * ```\n */\nexport function f() {}",
 		],
 	},
 	{
