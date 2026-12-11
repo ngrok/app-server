@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { testServer } from "../../test-server.js";
-import { defaultPlugins } from "../create-server.js";
+import { productionSetup, stubFramework, testServer } from "../../test-server.js";
+import { createServer, defaultPlugins, serverInternals } from "../create-server.js";
 import { withHeaderHook } from "../header-hook.js";
 import type { Plugin } from "../types.js";
 import { contentSecurityPolicy, securityHeaders } from "./security-headers.js";
-import { prerendered } from "./static.js";
+import { assets, prerendered } from "./static.js";
 
 describe("securityHeaders", () => {
 	it("sets the defaults, and sets HSTS on an HTTPS request only", async () => {
@@ -284,6 +284,70 @@ describe("contentSecurityPolicy", () => {
 		expect((await request("/preview/x")).headers.get("Content-Security-Policy")).toMatch(
 			/^script-src 'nonce-[\w+/]{22}==' 'strict-dynamic'; frame-ancestors 'self'$/u,
 		);
+	});
+
+	it("adds the Amp portal review script with the nonce in development behind the portal, and nowhere else", async () => {
+		const page = "<html><head><title>x</title></head><body></body></html>";
+		const render = async (request: Request) =>
+			new Response(page, {
+				headers: {
+					"Content-Type": "text/html",
+					"Content-Length": String(page.length),
+					ETag: '"page"',
+					...Object.fromEntries(
+						["Content-Security-Policy", "X-Amp-Review-Widget"].flatMap((name) => {
+							const value = new URL(request.url).searchParams.get(name);
+							return value == null ? [] : [[name, value]];
+						}),
+					),
+				},
+			});
+		const portal = { headers: { "X-Amp-Authenticated": "amp-user=yes" } };
+		const logger = { log: () => {} };
+		// Why a new plugin for each server: `setup` reads the mode, and each server runs it.
+		const policy = ({ scriptSrc }: { scriptSrc: string }) => `script-src ${scriptSrc}`;
+		const app = createServer({ plugins: [contentSecurityPolicy({ policy }), assets()], logger });
+		const framework = stubFramework(render);
+		await serverInternals(app)?.prepare({
+			...(await productionSetup({ logger })),
+			mode: "development",
+			devServer: async (_, next) => next(),
+			prerenderedPaths: [],
+		});
+		const { request: production } = await testServer({
+			plugins: [contentSecurityPolicy({ policy })],
+			render,
+		});
+
+		const reviewed = await app.request("/", portal, { framework });
+		const html = await reviewed.text();
+		const nonce = /'nonce-(?<nonce>[^']+)'/u.exec(
+			reviewed.headers.get("Content-Security-Policy") ?? "",
+		)?.groups?.nonce;
+		const head = await app.request("/", { ...portal, method: "HEAD" }, { framework });
+
+		expect(html).toBe(
+			`<html><head><title>x</title><script nonce="${nonce}" data-amp-portal-review src="https://ampcode.com/api/app-kit/v1/portal-review.js" defer></script></head><body></body></html>`,
+		);
+
+		// Why: the script changes the bytes, so the length and the ETag of the page no longer match them.
+		for (const response of [reviewed, head]) {
+			expect([response.headers.get("Content-Length"), response.headers.get("ETag")]).toStrictEqual([
+				null,
+				null,
+			]);
+		}
+
+		const untouched = [
+			await app.request("/", undefined, { framework }),
+			// Why: the policy of the response does not trust the nonce of the script.
+			await app.request("/?Content-Security-Policy=script-src%20'self'", portal, { framework }),
+			await app.request("/?X-Amp-Review-Widget=off", portal, { framework }),
+			await production("/", portal),
+		];
+		for (const response of untouched) {
+			await expect(response.text()).resolves.toBe(page);
+		}
 	});
 
 	it("sets no CSP on a response that is not HTML", async () => {

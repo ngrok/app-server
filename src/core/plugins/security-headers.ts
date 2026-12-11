@@ -1,5 +1,6 @@
 import type { Context } from "hono";
-import { withBuiltInHeaderHook } from "../header-hook.js";
+import { replaceResponse, withBuiltInHeaderHook, writableHeaders } from "../header-hook.js";
+import { injectBeforeHeadEnd } from "../inject-html.js";
 import { checkHeaderValue, optionPlugin } from "../plugin-options.js";
 import type { AppServerEnv, Plugin } from "../types.js";
 
@@ -153,6 +154,59 @@ function randomNonce(): string {
 	return btoa(bytes);
 }
 
+/** The header that the Amp portal proxy sets on each request it sends to the app. */
+const AMP_PORTAL_HEADER = "X-Amp-Authenticated";
+
+/** The script of the Amp portal review widget. */
+const AMP_PORTAL_REVIEW_URL = "https://ampcode.com/api/app-kit/v1/portal-review.js";
+
+const encoder = new TextEncoder();
+
+/**
+ * Adds the Amp portal review widget, with the request's nonce, to the head of
+ * a rendered document. Why: the portal proxy adds its own copy of the widget
+ * with no nonce, so the policy blocks it. The `data-amp-portal-review` marker
+ * tells the proxy to skip its copy. Why only in development and only behind
+ * the portal: the widget is a review tool for a development server, and a
+ * production policy must trust no script of another host.
+ */
+async function withPortalReview({
+	context,
+	hooked,
+	nonce,
+}: {
+	context: Context<AppServerEnv>;
+	hooked: Promise<void>;
+	nonce: string;
+}): Promise<void> {
+	await hooked;
+	const { headers, body } = context.res;
+	if (
+		context.get("staticDocument") != null ||
+		context.get("documentScriptHashes") != null ||
+		!(headers.get("Content-Type")?.startsWith("text/html") ?? false) ||
+		headers.has("Content-Encoding") ||
+		headers.has("Content-Range") ||
+		// Why: the policy of the response does not have the nonce, so it would block the script.
+		headers.has("Content-Security-Policy") ||
+		// Why: the portal's own opt-out of the widget for one response.
+		headers.get("X-Amp-Review-Widget")?.toLowerCase() === "off"
+	) {
+		return;
+	}
+	if (body != null) {
+		const script = `<script nonce="${nonce}" data-amp-portal-review src="${AMP_PORTAL_REVIEW_URL}" defer></script>`;
+		replaceResponse(
+			context,
+			new Response(injectBeforeHeadEnd(body, encoder.encode(script)), context.res),
+		);
+	}
+	// Why for HEAD too: it gets the headers that GET gets. The script changes the length and the bytes.
+	const writable = writableHeaders(context);
+	writable.delete("Content-Length");
+	writable.delete("ETag");
+}
+
 /**
  * Sets the `Content-Security-Policy` from `policy` on each HTML document. The
  * policy trusts the document's scripts, and only them:
@@ -181,9 +235,11 @@ function randomNonce(): string {
 export function contentSecurityPolicy({ policy }: ContentSecurityPolicyOptions): Plugin {
 	/** The source list of each HTML file of the client build that has hashes, by the file's URL path. */
 	let fileSources: ReadonlyMap<string, string> = new Map();
+	let isDevelopment = false;
 	return optionPlugin("contentSecurityPolicy", {
 		name: "content-security-policy",
 		setup: (info) => {
+			isDevelopment = info.mode === "development";
 			fileSources = new Map(
 				Array.from(info.scriptHashes, ([file, hashes]) => [file, hashSources(hashes)]),
 			);
@@ -194,7 +250,7 @@ export function contentSecurityPolicy({ policy }: ContentSecurityPolicyOptions):
 			context.set("cspNonce", nonce);
 			// Why a header hook: in development, the dev server sends its own response, such as a file of
 			// Vite's public directory, and runs the hooks before it sends the head.
-			return withBuiltInHeaderHook({
+			const hooked = withBuiltInHeaderHook({
 				context,
 				next,
 				hook: (headers) => {
@@ -214,6 +270,9 @@ export function contentSecurityPolicy({ policy }: ContentSecurityPolicyOptions):
 					headers.set("Content-Security-Policy", oneLine(policy({ scriptSrc, context })));
 				},
 			});
+			return isDevelopment && context.req.header(AMP_PORTAL_HEADER) != null
+				? withPortalReview({ context, hooked, nonce })
+				: hooked;
 		},
 	});
 }
