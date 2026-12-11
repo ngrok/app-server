@@ -588,13 +588,20 @@ describe("errors on the server", () => {
 		expect(waitUntil).toHaveBeenCalledExactlyOnceWith(expect.any(Promise));
 	});
 
-	it("gives the sink each error that the framework reports, on a 200 and after the answer starts, but not after the client left", async () => {
+	it("gives the sink each error that the framework reports, on a 200, after the answer starts, and after the client left, but not the abort itself", async () => {
 		const { events, sink } = recordingSink();
 		const { request } = await testServer({
 			plugins: [errors({ sink })],
 			render: async (incoming, context) => {
 				const { pathname } = new URL(incoming.url);
 				const reportError = context.get("reportFrameworkError");
+				const { signal } = context.req.raw;
+				if (signal.aborted) {
+					// Why both: the framework's abort is no failure, but a loader that failed is one.
+					reportError?.(signal.reason);
+					reportError?.(new Error(`db down at ${pathname}`));
+					return new Response(null, { status: 500 });
+				}
 				// Why two: a root loader and a child loader can fail in one request.
 				reportError?.(new Error(`root failed at ${pathname}`));
 				reportError?.(new Error(`child failed at ${pathname}`));
@@ -627,6 +634,7 @@ describe("errors on the server", () => {
 			{ side: "server", source: "framework", message: "root failed at /dash" },
 			{ side: "server", source: "framework", message: "child failed at /dash" },
 			{ side: "server", source: "framework", message: "hole failed at /dash" },
+			{ side: "server", source: "framework", message: "db down at /gone" },
 		]);
 	});
 

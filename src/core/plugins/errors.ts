@@ -454,8 +454,13 @@ export function errors({
 		// Why a callback: a framework can catch an error after the answer starts, such as in a streamed
 		// boundary, or answer 200 for it, such as a client navigation's payload.
 		context.set("reportFrameworkError", (error) => {
-			// Why `aborted`: the client left, so the error is no failure.
-			if (context.req.raw.signal.aborted) {
+			const { signal } = context.req.raw;
+			// Why only the abort itself: the client left, so the framework's abort is no failure, but a
+			// real error that ends after the client left still is.
+			if (
+				signal.aborted &&
+				(error === signal.reason || (error instanceof Error && error.name === "AbortError"))
+			) {
 				return;
 			}
 			// Why catch: the framework calls this in its own error hook, so a `filter` that throws must not
