@@ -1,5 +1,6 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { Context } from "hono";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "./create-server.js";
@@ -378,6 +379,48 @@ describe("a second copy of the package", () => {
 		}
 
 		expect(read()).toBe("left");
+	});
+
+	it("reads the request of another copy on a host with no WeakRef", async () => {
+		const weakRef = globalThis.WeakRef;
+		Reflect.deleteProperty(globalThis, "WeakRef");
+		onTestFinished(() => {
+			globalThis.WeakRef = weakRef;
+		});
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+
+		const read = first.withRequestContext(
+			newStore(),
+			scopeOf("no-weak-ref"),
+			() => second.requestContext()?.requestId,
+		);
+
+		expect(read).toBe("no-weak-ref");
+	});
+
+	it("reads the request of a copy that loaded before a copy in another realm", async () => {
+		const key = Symbol.for("@ngrok/app-server.requestStores@1");
+		const writer = await copyOfModule();
+		const own: unknown = Reflect.get(globalThis, key);
+		// Why: a copy that a `vm` context loads first makes the list with the `Set` of its realm.
+		const foreign = runInNewContext("new Set()") as Set<unknown>;
+		for (const copy of own as Set<unknown>) {
+			foreign.add(copy);
+		}
+		Reflect.set(globalThis, key, foreign);
+		onTestFinished(() => {
+			Reflect.set(globalThis, key, own);
+		});
+		const reader = await copyOfModule();
+
+		const read = writer.withRequestContext(
+			newStore(),
+			scopeOf("from-the-writer"),
+			() => reader.requestContext()?.requestId,
+		);
+
+		expect(read).toBe("from-the-writer");
 	});
 
 	it("does not keep the stores of a copy that is gone", async () => {
