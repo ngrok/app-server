@@ -40,18 +40,15 @@ const stores = new Set<RequestStore>();
  * before it must not stay.
  */
 const copies = sharedCopies();
-// Why the check: a host can have no `WeakRef`, such as Cloudflare Workers with an old
-// compatibility date. There the list keeps the stores of each copy.
-copies.add(typeof WeakRef === "function" ? new WeakRef(stores) : { deref: () => stores });
+copies.add(new WeakRef(stores));
 
-function sharedCopies(): Set<Pick<WeakRef<Set<RequestStore>>, "deref">> {
+function sharedCopies(): Set<WeakRef<Set<RequestStore>>> {
 	const known: unknown = Reflect.get(globalThis, COPIES);
-	// Why not `instanceof Set`: a copy in another realm, such as a `vm` context, can have made the set.
-	if (known != null) {
+	if (known instanceof Set) {
 		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this function sets the key, with a set of this type.
-		return known as Set<Pick<WeakRef<Set<RequestStore>>, "deref">>;
+		return known as Set<WeakRef<Set<RequestStore>>>;
 	}
-	const made = new Set<Pick<WeakRef<Set<RequestStore>>, "deref">>();
+	const made = new Set<WeakRef<Set<RequestStore>>>();
 	Reflect.set(globalThis, COPIES, made);
 	return made;
 }
