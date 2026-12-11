@@ -254,6 +254,37 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 	});
 });
 
+describe("a second copy of the package", () => {
+	it("reads the request that the first copy runs", async () => {
+		const first = await import("./request-context.js");
+		vi.resetModules();
+		const second = await import("./request-context.js");
+		const values: RequestContext = {
+			requestId: "from-the-first-copy",
+			logger: first.logger(),
+			cspNonce: "bm9uY2U=",
+			clientAddress: undefined,
+		};
+
+		// Why `shutdown`: the values of a sent response carry the stop state of their app server.
+		const shutdown = { controller: new AbortController(), stopping: false };
+		const scope = { context: undefined, values: { ...values, shutdown } };
+
+		const read = first.withRequestContext(host.storage, scope, () => ({
+			context: second.requestContext(),
+			shutdown: second.currentShutdown(),
+		}));
+
+		// Why: a Vite RSC app can load one copy in its `ssr` bundle and one in its `rsc` bundle.
+		expect(second.requestContext).not.toBe(first.requestContext);
+		expect(read.context).toMatchObject({
+			requestId: "from-the-first-copy",
+			cspNonce: "bm9uY2U=",
+		});
+		expect(read.shutdown).toBe(shutdown);
+	});
+});
+
 describe("logger", () => {
 	it("writes to the sink and hooks of the last createServer call outside a request", () => {
 		const lines: LogLine[] = [];

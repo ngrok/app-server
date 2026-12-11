@@ -12,10 +12,32 @@ import type {
 } from "./types.js";
 
 /**
- * Each store that a request ran in. Why a set: two entries in one process can
- * have two hosts, and each request uses the store of its own app.
+ * Where each copy of this package in the process keeps the stores. Why the
+ * version: a copy with another shape of `RequestScope` must not read these
+ * scopes. Add 1 to it when the shape of `RequestScope` or of its values changes.
  */
-const stores = new Set<RequestStore>();
+const STORES = Symbol.for("@ngrok/app-server.requestStores@1");
+
+/**
+ * Each store that a request ran in. Why a set: two entries in one process can
+ * have two hosts, and each request uses the store of its own app. Why on
+ * `globalThis`: a process can load two copies of this package, such as one in
+ * the `ssr` bundle of a Vite RSC app and one in its `rsc` bundle. The copy
+ * that runs the pipeline adds the store, and a server component reads it
+ * through the other copy.
+ */
+const stores = sharedStores();
+
+function sharedStores(): Set<RequestStore> {
+	const known: unknown = Reflect.get(globalThis, STORES);
+	if (known instanceof Set) {
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this function sets the key, with a set of stores.
+		return known as Set<RequestStore>;
+	}
+	const made = new Set<RequestStore>();
+	Reflect.set(globalThis, STORES, made);
+	return made;
+}
 
 /** The {@link RequestContext} values of a request. */
 export function requestContextValues(context: Context<AppServerEnv>): RequestContext {
@@ -160,7 +182,11 @@ export function currentShutdown(): ShutdownState | undefined {
 	if (context != null) {
 		return context.get("shutdown");
 	}
-	return scope?.values instanceof SentValues ? scope.values.shutdown : undefined;
+	// Why not `instanceof`: another copy of this package can have made the values.
+	const shutdown: unknown =
+		scope?.values != null && "shutdown" in scope.values ? scope.values.shutdown : undefined;
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only `SentValues` has the field, of this type.
+	return shutdown as ShutdownState | undefined;
 }
 
 /**
