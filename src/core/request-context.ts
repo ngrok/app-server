@@ -223,17 +223,16 @@ export function requestContext(): RequestContext | undefined {
 export function bindRequestScope<Args extends unknown[]>(
 	work: (...args: Args) => void,
 ): (...args: Args) => void {
-	for (const store of stores) {
-		const scope = store.get();
-		if (scope != null) {
-			return (...args) => {
-				store.run(scope, () => {
-					work(...args);
-				});
-			};
-		}
+	const store = activeStore();
+	const scope = store?.get();
+	if (scope == null) {
+		return work;
 	}
-	return work;
+	return (...args) => {
+		withRequestContext(store, scope, () => {
+			work(...args);
+		});
+	};
 }
 
 /** The scope of the request that runs, else `undefined`. */
