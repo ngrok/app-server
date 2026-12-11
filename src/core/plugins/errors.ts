@@ -8,6 +8,7 @@ import {
 import type { ClientErrorReport, ClientErrorSource } from "../client-error-report.js";
 import { asError } from "../log.js";
 import { optionPlugin } from "../plugin-options.js";
+import { bindRequestScope } from "../request-context.js";
 import { settlesWithin } from "../settles-within.js";
 import type { AppServerEnv, Plugin, RequestLogger } from "../types.js";
 
@@ -453,10 +454,19 @@ export function errors({
 	const passOn = async (context: Context<AppServerEnv>, next: Next): Promise<void> => {
 		// Why a callback: a framework can catch an error after the answer starts, such as in a streamed
 		// boundary, or answer 200 for it, such as a client navigation's payload.
-		context.set("reportFrameworkError", (error) => {
+		// Why keep the reporter that is there: a sub-app with its own `errors()` runs on the same
+		// context, and the parent's sink still gets each error, as it does for a pipeline error.
+		const outer = context.get("reportFrameworkError");
+		// Why bind: the framework can report from the scope of another request, such as a shared
+		// emitter, and the filter and sink read `requestContext()` of this request.
+		const reportError = bindRequestScope((error: unknown) => {
 			// Why each error: the client left, so the error is no failure. A host does not tell the abort
 			// apart from an error that it causes, such as the `ECONNRESET` of a body read on Node.
-			if (context.req.raw.signal.aborted) {
+			// Why the status first: `asError` keeps a value that is not an `Error` only as its `cause`.
+			if (
+				context.req.raw.signal.aborted ||
+				(typeof error === "object" && error != null && Number(Reflect.get(error, "status")) < 500)
+			) {
 				return;
 			}
 			// Why catch: the framework calls this in its own error hook, so a `filter` that throws must not
@@ -466,6 +476,10 @@ export function errors({
 			} catch (error_) {
 				context.get("logger").error("unhandled error", { error: asError(error_) });
 			}
+		});
+		context.set("reportFrameworkError", (error) => {
+			reportError(error);
+			outer?.(error);
 		});
 		await next();
 		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure.

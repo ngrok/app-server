@@ -1,10 +1,11 @@
+import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describe, expect, it, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "../create-server.js";
 import { clientErrorsScript } from "../../client/client-errors-script.js";
 import { clientErrorsReactRouter } from "../../client/client-errors.js";
 import { productionSetup, stubFramework, testServer } from "../../test-server.js";
-import type { LogSink } from "../types.js";
+import type { AppServerEnv, LogSink } from "../types.js";
 import { assets } from "./static.js";
 import { buildId } from "./build-id.js";
 import { errors } from "./errors.js";
@@ -602,6 +603,8 @@ describe("errors on the server", () => {
 					reportError?.(Object.assign(new Error("aborted"), { code: "ECONNRESET" }));
 					return new Response(null, { status: 500 });
 				}
+				// Why: a value that is not an `Error` with a 4xx `status` answers the client too.
+				reportError?.({ name: "ValidationError", message: "invalid name", status: 422 });
 				// Why two: a root loader and a child loader can fail in one request.
 				reportError?.(new Error(`root failed at ${pathname}`));
 				reportError?.(new Error(`child failed at ${pathname}`));
@@ -635,6 +638,27 @@ describe("errors on the server", () => {
 			{ side: "server", source: "framework", message: "child failed at /dash" },
 			{ side: "server", source: "framework", message: "hole failed at /dash" },
 		]);
+	});
+
+	it("gives the parent's sink a framework error of a sub-app with its own errors()", async () => {
+		const { events, sink } = recordingSink();
+		const inner = new Hono<AppServerEnv>();
+		inner.use(async (context, next) => errors().middleware?.(context, next));
+		inner.get("/page", (context) => {
+			context.get("reportFrameworkError")?.(new Error("db down"));
+			return context.text("error boundary", 500);
+		});
+		const { request } = await testServer({
+			plugins: [errors({ sink })],
+			routes: (app) => {
+				app.route("/inner", inner);
+			},
+		});
+
+		const response = await request("/inner/page");
+
+		expect(response.status).toBe(500);
+		expect(events.map(({ message }) => message)).toStrictEqual(["db down"]);
 	});
 
 	it("keeps the framework's answer and logs one line when the filter throws on a framework error", async () => {

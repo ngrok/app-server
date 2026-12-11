@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import { data, RouterContextProvider } from "react-router";
 import type { HandleDocumentRequestFunction, ServerBuild } from "react-router";
 import { describe, expect, it } from "vitest";
@@ -195,8 +196,12 @@ describe("runtime", () => {
 	it("gives the errors plugin the loader error when the app's handleDataRequest throws after it", async () => {
 		const build = documentBuild();
 		build.entry.module.handleError = () => {};
-		build.entry.module.handleDataRequest = () => {
-			throw new Error("data hook failed");
+		build.entry.module.handleDataRequest = (_response, { request: incoming }) => {
+			// Why: the pipeline answers an error with a 4xx `status` with that 4xx, so the loader error
+			// is no server failure.
+			throw new URL(incoming.url).searchParams.has("invalid")
+				? new HTTPException(422)
+				: new Error("data hook failed");
 		};
 		build.routes.item = {
 			id: "item",
@@ -223,8 +228,9 @@ describe("runtime", () => {
 		});
 
 		const response = await request("/item.data");
+		const invalid = await request("/item.data?invalid");
 
-		expect(response.status).toBe(500);
+		expect([response.status, invalid.status]).toStrictEqual([500, 422]);
 		expect(
 			events.map((event) => event.side === "server" && [event.source, event.message]),
 		).toStrictEqual([

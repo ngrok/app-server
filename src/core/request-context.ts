@@ -138,6 +138,26 @@ export function requestContext(): RequestContext | undefined {
 			};
 }
 
+/**
+ * `work` that runs in the scope of the request that runs now, also when a
+ * caller in another scope calls it. Outside a request, it gives `work`.
+ */
+export function bindRequestScope<Args extends unknown[]>(
+	work: (...args: Args) => void,
+): (...args: Args) => void {
+	for (const store of stores) {
+		const scope = store.get();
+		if (scope != null) {
+			return (...args) => {
+				store.run(scope, () => {
+					work(...args);
+				});
+			};
+		}
+	}
+	return work;
+}
+
 /** The scope of the request that runs, else `undefined`. */
 function currentScope(): RequestScope | undefined {
 	for (const store of stores) {

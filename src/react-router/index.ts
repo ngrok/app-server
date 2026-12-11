@@ -156,20 +156,31 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 			routerContext.set(honoContext, context);
 			const caught: unknown[] = [];
 			routerContext.set(caughtErrors, caught);
-			let response: Response | undefined;
-			try {
-				response = await handler(request, routerContext);
-				return response;
-			} finally {
-				// Why the status: React Router also gives `handleError` an error that answers a 4xx, such
-				// as a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
-				// `handleError` before it returns the response. Why also with no response: a hook after
-				// `handleError`, such as `handleDataRequest`, threw, and the pipeline answers it.
-				if (response == null || response.status >= 500) {
-					for (const error of caught) {
-						context.get("reportFrameworkError")?.(error);
-					}
+			// Why the status: React Router also gives `handleError` an error that answers a 4xx, such as
+			// a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
+			// `handleError` before it returns the response.
+			const reportCaught = () => {
+				for (const error of caught) {
+					context.get("reportFrameworkError")?.(error);
 				}
+			};
+			try {
+				const response = await handler(request, routerContext);
+				if (response.status >= 500) {
+					reportCaught();
+				}
+				return response;
+			} catch (error) {
+				// Why: a hook after `handleError`, such as `handleDataRequest`, threw. The pipeline answers
+				// a 4xx `status` on the error with that 4xx, and each other error with a 5xx.
+				if (!(
+					typeof error === "object" &&
+					error != null &&
+					Number(Reflect.get(error, "status")) < 500
+				)) {
+					reportCaught();
+				}
+				throw error;
 			}
 		},
 	};
