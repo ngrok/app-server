@@ -9,10 +9,8 @@ function report(message, attributes) {
 }
 
 // Why: with `ENTRY_FAILS_ONCE`, the first load fails, as a load does whose local service still starts.
-// Why the wait: the check sends a request that joins the load before it fails.
 globalThis.entryLoads = (globalThis.entryLoads ?? 0) + 1;
 if (process.env.ENTRY_FAILS_ONCE === "1" && globalThis.entryLoads === 1) {
-	await new Promise((resolve) => setTimeout(resolve, 500));
 	report("entry failed");
 	throw new Error("The first load of the entry fails.");
 }

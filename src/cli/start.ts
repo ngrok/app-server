@@ -63,13 +63,9 @@ export async function start(): Promise<void> {
 	});
 	const sink = hookSink(textSink());
 	const apps = servedApps();
-	/** The load of the server entry at listen. It does not reject. */
-	let preload = Promise.resolve();
 
 	const listener = requestListener(async (request, bindings) => {
 		try {
-			// Why wait: a request that joins a load at listen that fails gets its error, and a new load can work.
-			await preload;
 			return await apps.serve(
 				await loadEntry(await ssrRunner().import(SERVER_ENTRY_ID)),
 				async (entry) => entry.fetchDev(request, { bindings, devServer }),
@@ -123,10 +119,10 @@ export async function start(): Promise<void> {
 	// Why now: the first request then waits only for the rest of the import of the server entry.
 	// Why hold it: the module-level code of the entry ran, and a stop signal can come before a request.
 	const runner = ssrRunner();
-	preload = runner
+	void runner
 		.import(SERVER_ENTRY_ID)
 		.then(loadEntry)
-		.then(apps.hold, async () => forgetFailedLoads(runner));
+		.then(apps.hold, async () => forgetFailedLoads(runner, SERVER_ENTRY_ID));
 	logger.info("");
 	for (const line of devUrlLines(viteServer.resolvedUrls ?? { local: [], network: [] })) {
 		logger.info(line);
