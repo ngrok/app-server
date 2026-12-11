@@ -18,6 +18,9 @@ importers:
       '@changesets/cli':
         specifier: 3.1.0
         version: 3.1.0
+      '@changesets/parse':
+        specifier: 1.1.0
+        version: 1.1.0
       '@fixture/cjs-greeting':
         specifier: link:test/fixtures/cjs-greeting
         version: link:test/fixtures/cjs-greeting
