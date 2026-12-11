@@ -1,3 +1,6 @@
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Context } from "hono";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "./create-server.js";
 import { appFetch, logger, requestContext } from "./request-context.js";
@@ -13,7 +16,11 @@ import type {
 	Plugin,
 	RequestContext,
 	RequestLogger,
+	RequestScope,
+	RequestStore,
+	ServerEnv,
 } from "./types.js";
+import type { ShutdownState } from "./shutdown.js";
 
 const quiet: LogSink = { log: () => {} };
 
@@ -251,6 +258,166 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 		responseEnded.resolve(undefined);
 
 		await expect(late).resolves.toBe(appLogger);
+	});
+});
+
+/** A copy of the module, as a second bundle of the package has. */
+async function copyOfModule() {
+	vi.resetModules();
+	return import("./request-context.js");
+}
+
+/** A request store of its own, as the host of a second app has. `onGet` runs for each read. */
+function newStore(onGet = () => {}): RequestStore {
+	const storage = new AsyncLocalStorage<RequestScope>();
+	return {
+		run: (value, work) => storage.run(value, work),
+		get: () => {
+			onGet();
+			return storage.getStore();
+		},
+	};
+}
+
+/** The scope of a request with the ID `requestId`, on an app server with the stop state `shutdown`. */
+function scopeOf(requestId: string, shutdown?: ShutdownState): RequestScope {
+	const context = new Context<ServerEnv>(new Request("http://localhost/page"));
+	context.set("requestId", requestId);
+	context.set("cspNonce", "bm9uY2U=");
+	context.set("shutdown", shutdown);
+	return { context, values: undefined };
+}
+
+// Why: a Vite RSC app can load one copy in its `ssr` bundle and one in its `rsc` bundle.
+describe("a second copy of the package", () => {
+	it("reads the request that the first copy runs, also after its response is sent", async () => {
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+		const shutdown = { controller: new AbortController(), stopping: false };
+		const scope = scopeOf("from-the-first-copy", shutdown);
+		const read = () =>
+			first.withRequestContext(host.storage, scope, () => ({
+				context: second.requestContext(),
+				shutdown: second.currentShutdown(),
+			}));
+
+		const running = read();
+		first.releaseContext(scope, quiet, first.logger());
+		const sent = read();
+
+		expect(second.requestContext).not.toBe(first.requestContext);
+		expect(running.context).toMatchObject({
+			requestId: "from-the-first-copy",
+			cspNonce: "bm9uY2U=",
+		});
+		expect(running.shutdown).toBe(shutdown);
+		expect(sent.context).toMatchObject({ requestId: "from-the-first-copy", cspNonce: "bm9uY2U=" });
+		expect(sent.shutdown).toBe(shutdown);
+	});
+
+	it("reads its own request in a request that another app started, and the first request after it", async () => {
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+		const ids = () => [first.requestContext()?.requestId, second.requestContext()?.requestId];
+		const innerStore = newStore();
+
+		// Why the store of the first app comes first: a read in the order of the stores finds it first.
+		const read = first.withRequestContext(host.storage, scopeOf("outer"), () => ({
+			inner: second.withRequestContext(innerStore, scopeOf("inner"), ids),
+			after: ids(),
+		}));
+
+		expect(read).toStrictEqual({ inner: ["inner", "inner"], after: ["outer", "outer"] });
+	});
+
+	it("reads no request on a host with no storage, in a request that another app started", async () => {
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+
+		const read = first.withRequestContext(host.storage, scopeOf("outer"), () => ({
+			inner: second.withRequestContext(undefined, scopeOf("inner"), () => second.requestContext()),
+			after: second.requestContext()?.requestId,
+		}));
+
+		expect(read).toStrictEqual({ inner: undefined, after: "outer" });
+	});
+
+	it("reads its own request when its store shares the storage of the store around it", async () => {
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+		const outerStore = newStore();
+		// Why a copy of the object: the two stores then differ and write to one storage.
+		const alias = { ...outerStore };
+
+		const read = first.withRequestContext(outerStore, scopeOf("outer"), () => ({
+			inner: second.withRequestContext(
+				alias,
+				scopeOf("inner"),
+				() => second.requestContext()?.requestId,
+			),
+			after: first.requestContext()?.requestId,
+		}));
+
+		expect(read).toStrictEqual({ inner: "inner", after: "outer" });
+	});
+
+	it("keeps the request of work that a copy left, after the copy is gone", async () => {
+		const reader = await copyOfModule();
+		let read = (): string | undefined => undefined;
+		// Why a function: no variable of the test then keeps the copy.
+		await (async () => {
+			const gone = await copyOfModule();
+			gone.withRequestContext(newStore(), scopeOf("left"), () => {
+				read = AsyncResource.bind(() => reader.requestContext()?.requestId);
+			});
+		})();
+		await copyOfModule();
+		for (let turn = 0; turn < 5; turn++) {
+			collectGarbage();
+			await sleep(0);
+		}
+
+		expect(read()).toBe("left");
+	});
+
+	it("does not keep the stores of a copy that is gone", async () => {
+		let reads = 0;
+		// Why a function: no variable of the test then keeps the copy.
+		await (async () => {
+			const gone = await copyOfModule();
+			const store = newStore(() => {
+				reads += 1;
+			});
+			gone.withRequestContext(store, scopeOf("gone"), () => {});
+		})();
+		const current = await copyOfModule();
+
+		await vi.waitFor(() => {
+			collectGarbage();
+			reads = 0;
+			current.requestContext();
+
+			expect(reads).toBe(0);
+		});
+	});
+});
+
+describe("currentShutdown", () => {
+	it("reads no stop state from values that have a `shutdown` of their own", async () => {
+		const copy = await copyOfModule();
+		const values: RequestContext & { shutdown: () => void } = {
+			requestId: undefined,
+			logger: logger(),
+			cspNonce: undefined,
+			clientAddress: undefined,
+			shutdown: () => {},
+		};
+
+		const read = copy.withRequestContext(host.storage, { context: undefined, values }, () =>
+			copy.currentShutdown(),
+		);
+
+		expect(read).toBeUndefined();
 	});
 });
 

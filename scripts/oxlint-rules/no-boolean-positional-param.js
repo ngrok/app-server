@@ -62,7 +62,7 @@ const noBooleanPositionalParam = {
 			for (const param of fn.params.filter((candidate) => isBooleanType(paramType(candidate)))) {
 				context.report({
 					message:
-						"Pass a named options object instead of a positional `boolean`: `fn({ enabled: true })`, not `fn(true)`. See AGENTS.md.",
+						"Pass a named options object instead of a positional `boolean`: `fn({ enabled: true })`, not `fn(true)`.",
 					node: param,
 				});
 			}

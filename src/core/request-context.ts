@@ -12,10 +12,78 @@ import type {
 } from "./types.js";
 
 /**
- * Each store that a request ran in. Why a set: two entries in one process can
- * have two hosts, and each request uses the store of its own app.
+ * Where each copy of this package in the process lists its stores. Why the
+ * version: a copy with another shape of `RequestScope` must not read these
+ * scopes. Add 1 to it when the shape of `RequestScope` or of its values changes.
+ */
+const COPIES = Symbol.for("@ngrok/app-server.requestStores@1");
+
+/**
+ * The key of the stop state in the values of a sent response. Why a shared
+ * symbol: another copy of this package can have made the values, and no other
+ * value has the key.
+ */
+const SHUTDOWN = Symbol.for("@ngrok/app-server.shutdown@1");
+
+/**
+ * Each store that a request of this copy ran in. Why a set: two entries in one
+ * process can have two hosts, and each request uses the store of its own app.
  */
 const stores = new Set<RequestStore>();
+
+/**
+ * The stores of each copy of this package in the process. Why on `globalThis`:
+ * a process can load two copies, such as one in the `ssr` bundle of a Vite RSC
+ * app and one in its `rsc` bundle. The copy that runs the pipeline adds the
+ * store, and a server component reads it through the other copy. Why weak: a
+ * reload in development can make a new copy, and the stores of the copy
+ * before it must not stay.
+ */
+const copies = sharedCopies();
+copies.add(new WeakRef(stores));
+
+function sharedCopies(): Set<WeakRef<Set<RequestStore>>> {
+	const known: unknown = Reflect.get(globalThis, COPIES);
+	if (known instanceof Set) {
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this function sets the key, with a set of this type.
+		return known as Set<WeakRef<Set<RequestStore>>>;
+	}
+	const made = new Set<WeakRef<Set<RequestStore>>>();
+	Reflect.set(globalThis, COPIES, made);
+	return made;
+}
+
+/** A scope with no request. A request puts it in the store of the request that started it. */
+const HIDDEN: RequestScope = Object.freeze({ context: undefined, values: undefined });
+
+/** Whether the value of a store is the scope of a request, not {@link HIDDEN} and not no value. */
+function hasRequest(scope: RequestScope | undefined): scope is RequestScope {
+	return scope?.context != null || scope?.values != null;
+}
+
+/** The key under which a scope keeps the stores of the copy that started its request. */
+const KEPT_STORES = Symbol("stores");
+type KeepsStores = RequestScope & { [KEPT_STORES]?: Set<RequestStore> };
+
+/**
+ * The store whose request runs, in each copy of this package, else
+ * `undefined`. It does not read `skip`. At most one store has a request,
+ * because {@link withRequestContext} hides the request before it.
+ */
+function activeStore(skip?: RequestStore): RequestStore | undefined {
+	for (const copy of copies) {
+		const known = copy.deref();
+		if (known == null) {
+			copies.delete(copy);
+		}
+		for (const store of known ?? []) {
+			if (store !== skip && hasRequest(store.get())) {
+				return store;
+			}
+		}
+	}
+	return undefined;
+}
 
 /** The {@link RequestContext} values of a request. */
 export function requestContextValues(context: Context<AppServerEnv>): RequestContext {
@@ -33,11 +101,21 @@ export function withRequestContext<Result>(
 	scope: RequestScope,
 	work: () => Result,
 ): Result {
-	if (store == null) {
-		return work();
+	if (store != null) {
+		stores.add(store);
+		// Why: work of this request can outlive this copy of the package, such as after a reload in
+		// development. Its scope then keeps the stores of this copy in the list of each copy.
+		const kept: KeepsStores = scope;
+		kept[KEPT_STORES] = stores;
 	}
-	stores.add(store);
-	return store.run(scope, work);
+	const outer = activeStore(store);
+	if (outer == null) {
+		return store == null ? work() : store.run(scope, work);
+	}
+	// Why: an app can call the `fetch` of a second app in the same process. The work of the second
+	// request must read its own request, and no request on a host with no storage. Why around the
+	// new scope: two stores can share one storage, and the new scope must be the last value in it.
+	return outer.run(HIDDEN, store == null ? work : () => store.run(scope, work));
 }
 
 /**
@@ -51,7 +129,7 @@ class SentValues implements RequestContext {
 	public readonly cspNonce: string | undefined;
 	public readonly clientAddress: string | undefined;
 	/** The stop state of the app server of the request, for {@link currentShutdown}. */
-	public readonly shutdown: ShutdownState | undefined;
+	public readonly [SHUTDOWN]: ShutdownState | undefined;
 	readonly #sink: LogSink;
 	readonly #method: string;
 	readonly #path: string;
@@ -63,7 +141,7 @@ class SentValues implements RequestContext {
 		this.requestId = context.get("requestId");
 		this.cspNonce = context.get("cspNonce");
 		this.clientAddress = context.get("clientAddress");
-		this.shutdown = context.get("shutdown");
+		this[SHUTDOWN] = context.get("shutdown");
 		this.#sink = sink;
 		this.#method = context.req.method;
 		this.#path = context.req.path;
@@ -140,13 +218,15 @@ export function requestContext(): RequestContext | undefined {
 
 /** The scope of the request that runs, else `undefined`. */
 function currentScope(): RequestScope | undefined {
+	// Why the stores of this copy first: most reads are in a request of this copy, and its own set
+	// needs no `deref`. On Node.js, one read then takes about 25 ns, not about 60 ns.
 	for (const store of stores) {
 		const scope = store.get();
-		if (scope != null) {
+		if (hasRequest(scope)) {
 			return scope;
 		}
 	}
-	return undefined;
+	return activeStore()?.get();
 }
 
 /**
@@ -160,7 +240,13 @@ export function currentShutdown(): ShutdownState | undefined {
 	if (context != null) {
 		return context.get("shutdown");
 	}
-	return scope?.values instanceof SentValues ? scope.values.shutdown : undefined;
+	const values = scope?.values;
+	// Why not `instanceof`: another copy of this package can have made the values.
+	if (values == null || !(SHUTDOWN in values)) {
+		return undefined;
+	}
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only `SentValues` sets the key, to a stop state.
+	return values[SHUTDOWN] as ShutdownState | undefined;
 }
 
 /**

@@ -1,5 +1,5 @@
-// Why: the north star and the principles steer each change only while each list that names them
-// agrees with its source and each link opens.
+// Why: the README and the agent guide steer each change only while each example compiles, each list
+// agrees with the code, and each link opens.
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
+import { PLAIN_WORDS } from "../scripts/oxlint-rules/plain-words.js";
 import { defaultPlugins, runtimeEnv } from "../src/core/index.ts";
 import type { AppServer } from "../src/core/index.ts";
 import { createTestServer } from "../src/testing/index.ts";
@@ -32,55 +33,72 @@ function section(markdown: string, heading: string): string {
 	return start === -1 ? "" : markdown.slice(start, end === -1 ? undefined : end);
 }
 
-/** The bold names of the list items of `markdown`, such as `Correct` for `- **Correct:** …`. */
-function boldItems(markdown: string): string[] {
-	return [...markdown.matchAll(/^- \*\*(?<name>[^*:]+):\*\*/gmu)].map(
-		(match) => match.groups?.name ?? "",
+/** `markdown` with no fenced code block, at any indent. */
+function withoutFences(markdown: string): string {
+	return markdown.replaceAll(/^(?<indent>[ \t]*)```[\s\S]*?^\k<indent>```$/gmu, "");
+}
+
+/** The GitHub anchor of each heading of `markdown`, such as `check-your-work` for `## Check your work`. */
+function headingSlugs(markdown: string): Set<string> {
+	// Why no fences: a `#` comment in a code block is not a heading.
+	return new Set(
+		[...withoutFences(markdown).matchAll(/^#{1,6} (?<text>.+)$/gmu)].map((match) =>
+			(match.groups?.text ?? "")
+				.toLowerCase()
+				.replaceAll(/[^\p{L}\p{N} _-]/gu, "")
+				.replaceAll(" ", "-"),
+		),
 	);
 }
 
-const goals = [...read("docs/north-star.md").matchAll(/^## (?<name>.+)$/gmu)]
-	.map((match) => match.groups?.name ?? "")
-	.filter((name) => name !== "How to use the goals");
-
-describe("the north star", () => {
-	it("has six goals", () => {
-		expect(goals).toHaveLength(6);
-	});
-
-	it("lists the same goals in AGENTS.md and in the PR template", () => {
-		expect(boldItems(section(read("AGENTS.md"), "North star"))).toStrictEqual(goals);
-		expect(
-			boldItems(section(read(".github/pull_request_template.md"), "North star")),
-		).toStrictEqual(goals);
-	});
-});
-
-describe("the principles", () => {
-	it("lists each principle file in AGENTS.md", () => {
-		const listed = section(read("AGENTS.md"), "Principles");
-		const files = readdirSync(join(root, "docs/principles")).filter(
-			(name) => name.endsWith(".md") && name !== "README.md",
-		);
-
-		expect(files.filter((name) => !listed.includes(`./docs/principles/${name}`))).toStrictEqual([]);
-	});
-
-	it("has a link that opens for each relative link in AGENTS.md and docs", () => {
-		const docs = [
-			"AGENTS.md",
-			...readdirSync(join(root, "docs"), { recursive: true, encoding: "utf8" })
-				.filter((name) => name.endsWith(".md"))
-				.map((name) => join("docs", name)),
-		];
+describe("the agent guide", () => {
+	it("has a file and a heading for each relative link in AGENTS.md and the README", () => {
+		const docs = ["AGENTS.md", "README.md"];
 		const broken = docs.flatMap((doc) =>
-			[...read(doc).matchAll(/\]\((?<target>\.{1,2}\/[^)#\s]+)/gu)]
-				.map((match) => match.groups?.target ?? "")
-				.filter((target) => !existsSync(resolve(root, dirname(doc), target)))
-				.map((target) => `${doc}: ${target}`),
+			[
+				// Why no fences: a link in a code example does not render.
+				...withoutFences(read(doc)).matchAll(
+					/\]\((?=[.#])(?<target>\.{1,2}\/[^)#\s]+)?(?:#(?<anchor>[^)\s]+))?\)/gu,
+				),
+			]
+				.filter(({ groups }) => {
+					// Why: a link with no file, such as `#requirements`, jumps within its own document.
+					const file =
+						groups?.target == null
+							? resolve(root, doc)
+							: resolve(root, dirname(doc), groups.target);
+					if (!existsSync(file)) {
+						return true;
+					}
+					// Why: a link to a removed heading opens the file at its top, with no sign that it broke.
+					return (
+						groups?.anchor != null && !headingSlugs(readFileSync(file, "utf8")).has(groups.anchor)
+					);
+				})
+				.map((match) => `${doc}: ${match.groups?.target ?? ""}#${match.groups?.anchor ?? ""}`),
 		);
 
 		expect(broken).toStrictEqual([]);
+	});
+});
+
+describe("the repo prose", () => {
+	it("uses no banned word and no em dash outside code", () => {
+		const docs = [
+			"AGENTS.md",
+			"README.md",
+			...readdirSync(join(root, ".changeset"))
+				.filter((name) => name.endsWith(".md"))
+				.map((name) => join(".changeset", name)),
+		];
+		const found = docs.flatMap((doc) =>
+			withoutFences(read(doc))
+				.replaceAll(/`[^`\n]*`/gu, "")
+				.split("\n")
+				.flatMap((line) => [...line.matchAll(PLAIN_WORDS)].map((match) => `${doc}: ${match[0]}`)),
+		);
+
+		expect(found).toStrictEqual([]);
 	});
 });
 

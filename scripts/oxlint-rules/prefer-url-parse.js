@@ -167,7 +167,7 @@ const preferUrlParse = {
 				}
 				context.report({
 					message:
-						"`URL.canParse(x)` then `new URL(x)` parses the URL twice. Use `URL.parse(x)`, which returns `null` for a URL that is not valid. See docs/principles/keep-the-hot-path-lean.md.",
+						"`URL.canParse(x)` then `new URL(x)` parses the URL twice. Use `URL.parse(x)`, which returns `null` for a URL that is not valid.",
 					node,
 				});
 			},
