@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { createEntry, createServer } from "../../../dist/index.js";
 import { host } from "../../../dist/node.js";
 
+// Why: the check sees when `start` loads this module.
+process.stdout.write(`${JSON.stringify({ message: "entry loaded" })}\n`);
+
 export const appServer = createEntry({
 	app: createServer(),
 	host,

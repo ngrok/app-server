@@ -497,8 +497,8 @@ async function checkStart(): Promise<void> {
 }
 
 /**
- * `app-server start` with `server.https: false`: no warning, as in `vite dev`, and Vite's host
- * check stays on.
+ * `app-server start` with `server.https: false`: no warning, as in `vite dev`, Vite's host check
+ * stays on, and the server entry loads with no request.
  */
 async function checkStartHttpsOff(): Promise<void> {
 	const { child, url, lines } = startServer("node", [cliPath, "start", "--port", "0"], {
@@ -507,6 +507,12 @@ async function checkStartHttpsOff(): Promise<void> {
 	});
 	try {
 		const base = await url;
+		// Why in this check: it opens no browser. For `server.open`, Vite sends a request of its own
+		// to the page, and that request loads the entry.
+		await waitFor(
+			async () => lines.some((line) => line.message === "entry loaded"),
+			"`start` loads the server entry when it listens, before the first request",
+		);
 		const foreign = await request(new URL("/@vite/client", base).href, { Host: "evil.example" });
 		foreign.resume();
 		assert.equal(foreign.statusCode, 403, "Vite checks the `Host` header");

@@ -17,8 +17,9 @@ import { boundPort, listenFromPort } from "./start-port.js";
  * Runs the app in development: the same pipeline as production, with Vite in
  * middleware mode inside it. Each request loads the server entry through
  * Vite's SSR runner, so an edit to a route or to the app's `server.ts` applies
- * at once. HMR shares the port. Vite's plugins get the CLI's HTTP server as
- * `server.httpServer`, and its URLs as `server.resolvedUrls`.
+ * at once. The first load starts when the server listens, so the first request
+ * does not wait for it. HMR shares the port. Vite's plugins get the CLI's HTTP
+ * server as `server.httpServer`, and its URLs as `server.resolvedUrls`.
  *
  * The port is `--port`, else `PORT`, else Vite's `server.port`. When that port is in use, the
  * server tries each next port, unless Vite's `server.strictPort` is true. The
@@ -112,6 +113,11 @@ export async function start(): Promise<void> {
 			);
 		},
 	});
+	// Why now: the first request then does not wait for the import of the server entry. Why the
+	// catch: each request imports the entry again, so a request reports an entry that fails.
+	void ssrRunner()
+		.import(SERVER_ENTRY_ID)
+		.catch(() => undefined);
 	logger.info("");
 	for (const line of devUrlLines(viteServer.resolvedUrls ?? { local: [], network: [] })) {
 		logger.info(line);
