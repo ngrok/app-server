@@ -15,6 +15,7 @@ import { tcp } from "../../node/tcp.js";
 import { productionSetup, stubFramework, testServer } from "../../test-server.js";
 import { handler, host as vercelHost } from "../../vercel/index.js";
 import { buildId } from "./build-id.js";
+import { privateDocuments } from "./private-documents.js";
 import { requestId } from "./request-id.js";
 import { runtimeEnv } from "./runtime-env.js";
 import { assets, prerendered } from "./static.js";
@@ -619,6 +620,35 @@ describe("assets", () => {
 		expect(response.status).toBe(404);
 		expect(response.headers.get("Cache-Control")).toBe("no-store");
 		await expect(response.text()).resolves.toBe("Not Found");
+	});
+
+	it("passes a data request with no file and no extension to the framework", async () => {
+		const { request } = await testServer({
+			plugins: [assets(), prerendered(), privateDocuments()],
+			clientDirectory,
+			framework: { isDataRequest: (path) => path.endsWith("/_data") },
+		});
+
+		// Why: a page at the bare assets path has its data URL under it.
+		const data = await request("/assets/_data");
+
+		expect(data.headers.get("Cache-Control")).toBe("private, no-cache");
+		await expect(data.text()).resolves.toBe("rendered");
+	});
+
+	it("answers a missing asset that the framework takes as a data request with the plain 404", async () => {
+		const { request } = await testServer({
+			plugins: [assets(), prerendered(), privateDocuments()],
+			clientDirectory,
+			// Why the suffix: React Router takes each `.data` path as a data request, and a catch-all
+			// route would answer an old tab's request for a `.data` asset with its loader's data.
+			framework: { isDataRequest: (path) => path.endsWith(".data") },
+		});
+
+		const missing = await request("/assets/weights-old.data");
+
+		expect([missing.status, missing.headers.get("Cache-Control")]).toStrictEqual([404, "no-store"]);
+		await expect(missing.text()).resolves.toBe("Not Found");
 	});
 
 	it("serves the assets directory that the build recorded with the immutable cache", async () => {
