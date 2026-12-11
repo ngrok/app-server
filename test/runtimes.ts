@@ -528,8 +528,8 @@ async function checkStartHttpsOff(): Promise<void> {
  */
 async function checkStartEntryAtListen(): Promise<void> {
 	// Why an empty `BROWSER`: for `server.open`, Vite sends a request of its own to the page, and
-	// that request loads the entry.
-	const env = { HOST: "127.0.0.1", DEV_HTTPS: "false", BROWSER: "" };
+	// that request loads the entry. Why `ENTRY_FAILS_ONCE`: the parent's value must not reach a child.
+	const env = { HOST: "127.0.0.1", DEV_HTTPS: "false", BROWSER: "", ENTRY_FAILS_ONCE: "0" };
 	const loaded = startServer("node", [cliPath, "start", "--port", "0"], { cwd: devDirectory, env });
 	try {
 		await loaded.url;
@@ -567,6 +567,13 @@ async function checkStartEntryAtListen(): Promise<void> {
 			await page.text(),
 			"rendered",
 			"the first request loads again an entry whose load at listen failed",
+		);
+		assert.deepEqual(
+			failed.lines
+				.filter((line) => line.message === "entry loaded")
+				.map((line) => line.siblingLoads),
+			[1],
+			"a module that loaded before the failure does not run again",
 		);
 		process.stdout.write("ok node start loads the entry at listen\n");
 	} finally {

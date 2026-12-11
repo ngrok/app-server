@@ -114,6 +114,56 @@ describe("servedApps", () => {
 		expect(current.stopPlugins).not.toHaveBeenCalled();
 	});
 
+	it("keeps an app that still answers a request when it loads with no request after a newer app", async () => {
+		const apps = servedApps();
+		const app = createServer({ plugins: [] });
+		const old = entryFor(app);
+		const { promise: held, resolve: release } = Promise.withResolvers<string>();
+		const pending = apps.serve(old, async () => held);
+		await apps.serve(entryFor(), async () => "newer app");
+
+		apps.hold(entryFor(app));
+
+		expect(old.stopPlugins).not.toHaveBeenCalled();
+
+		release("old app");
+		await pending;
+
+		expect(old.stopPlugins).toHaveBeenCalledTimes(1);
+	});
+
+	it("at exit, waits for the hooks of an app that loaded after a request took a newer app", async () => {
+		const apps = servedApps();
+		const { promise: hookFinished, resolve: finishHook } = Promise.withResolvers<undefined>();
+		await apps.serve(entryFor(), async () => "newer app");
+		apps.hold(
+			entryFor(
+				createServer({ plugins: [{ name: "slow-hook", onShutdown: async () => hookFinished }] }),
+			),
+		);
+
+		const stopping = apps.stopAll().then(() => "stopped");
+		// Why wait: without the hook, `stopAll` resolves within a few microtasks.
+		await sleep(20);
+
+		await expect(Promise.race([stopping, Promise.resolve("pending")])).resolves.toBe("pending");
+
+		finishHook(undefined);
+
+		await expect(stopping).resolves.toBe("stopped");
+	});
+
+	it("stops an app at once that loads after the exit began", async () => {
+		const apps = servedApps();
+		await apps.stopAll();
+		const late = entryFor();
+
+		apps.hold(late);
+
+		expect(late.abortShutdownSignal).toHaveBeenCalledTimes(1);
+		expect(late.stopPlugins).toHaveBeenCalledTimes(1);
+	});
+
 	it("at exit, resolves only when the plugins have stopped", async () => {
 		const apps = servedApps();
 		const current = entryFor();

@@ -2,14 +2,15 @@
 import { join } from "node:path";
 import { createEntry, createServer, shutdownSignal } from "../../../dist/index.js";
 import { host } from "../../../dist/node.js";
+import { siblingLoads } from "./sibling.js";
 
-function report(message) {
-	process.stdout.write(`${JSON.stringify({ message })}\n`);
+function report(message, attributes) {
+	process.stdout.write(`${JSON.stringify({ message, ...attributes })}\n`);
 }
 
 // Why: with `ENTRY_FAILS_ONCE`, the first load fails, as a load does whose local service still starts.
 globalThis.entryLoads = (globalThis.entryLoads ?? 0) + 1;
-if (process.env.ENTRY_FAILS_ONCE != null && globalThis.entryLoads === 1) {
+if (process.env.ENTRY_FAILS_ONCE === "1" && globalThis.entryLoads === 1) {
 	report("entry failed");
 	throw new Error("The first load of the entry fails.");
 }
@@ -32,4 +33,4 @@ export const appServer = createEntry({
 });
 
 // Why last: the check sees when `start` loaded this module in full.
-report("entry loaded");
+report("entry loaded", { siblingLoads });

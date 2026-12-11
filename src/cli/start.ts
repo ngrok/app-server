@@ -2,6 +2,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { Server } from "node:http";
 import { styleText } from "node:util";
 import type { Plugin, ResolvedServerUrls } from "vite";
+import type { ModuleRunner } from "vite/module-runner";
 import { asError, hookSink, textSink } from "../core/log.js";
 import { devServerStage } from "../node/dev-server.js";
 import { exitAfterFlush } from "../node/exit.js";
@@ -121,12 +122,7 @@ export async function start(): Promise<void> {
 	void runner
 		.import(SERVER_ENTRY_ID)
 		.then(loadEntry)
-		.then(apps.hold, () => {
-			// Why: Vite's runner keeps a load that failed until an edit. A load at listen can fail for a
-			// cause that ends before the first request, such as a local service that still starts. The
-			// first request then loads the entry again, and reports an entry that still fails.
-			runner.clearCache();
-		});
+		.then(apps.hold, async () => forgetFailedLoads(runner));
 	logger.info("");
 	for (const line of devUrlLines(viteServer.resolvedUrls ?? { local: [], network: [] })) {
 		logger.info(line);
@@ -155,6 +151,37 @@ export async function start(): Promise<void> {
 			});
 			void Promise.all([pluginsStopped, httpClosed, viteClosed]).finally(exitAfterFlush);
 		});
+	}
+}
+
+/**
+ * Makes the next import run each module again whose load failed. Why: Vite's runner keeps a load
+ * that failed until an edit, and a load at listen can fail for a cause that ends before the first
+ * request, such as a local service that still starts. Why only those modules: a module that loaded
+ * keeps what it opened and its `import.meta.hot.data`, and `clearCache` drops both.
+ */
+async function forgetFailedLoads({ evaluatedModules }: ModuleRunner): Promise<void> {
+	// Why the timer: a load that failed settles before it fires, and a load that still runs must not
+	// hold this function.
+	const later = new Promise<boolean>((resolve) => {
+		setImmediate(resolve, false);
+	});
+	const nodes = [...evaluatedModules.idToModuleMap.values()];
+	const failed = await Promise.all(
+		nodes.map(async (node) =>
+			Promise.race([
+				node.promise?.then(
+					() => false,
+					() => true,
+				) ?? false,
+				later,
+			]),
+		),
+	);
+	for (const [index, node] of nodes.entries()) {
+		if (failed[index] === true) {
+			evaluatedModules.invalidateModule(node);
+		}
 	}
 }
 
