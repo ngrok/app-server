@@ -53,7 +53,7 @@ For a marketing site:
 For a web app:
 
 - [Deploys and open tabs](#deploys-and-open-tabs): after a deploy, the next navigation of an old tab loads its target as a document, so the old code never renders new data. The client module adds no request to a client navigation.
-- [Errors](#errors): one sink of the app gets the errors of the client code and the 5xx failures of the server, with 1.6 KB of client code and no vendor script.
+- [Errors](#errors): one sink of the app gets the errors of the client code and the failures of the server, with 1.6 KB of client code and no vendor script.
 - [Health checks](#health-checks) at `/livez` and `/readyz`, and a delay before the drain.
 - A [request body limit](#the-pipeline), and [`Cache-Control: private`](#the-pipeline) on each rendered page and data response with no `Cache-Control`, so a shared cache never keeps them for one user.
 - [Logs](#logs) with W3C and Datadog trace IDs, a logger in each loader, and the client address behind a proxy.
@@ -283,7 +283,7 @@ The function differs from a long-lived process:
 4. `streamingCompress()`: brotli or gzip that flushes after each chunk. A client gets brotli, at quality 4, when its `Accept-Encoding` ranks `br` at least as high as `gzip`. For HTML, brotli at quality 4 is smaller than gzip, for the same CPU time. For example, a page of 149 KiB in 10 chunks takes 0.60 ms and 7.7 KiB as brotli, and 0.68 ms and 10.6 KiB as gzip, on an Apple M3 Max. The `compression` middleware of Express also uses quality 4. On the node host, brotli holds the start of a body to pick its window. A body that ends within 256 KiB gets a window of 256 KiB, in one zlib call. A longer body gets the default window of 4 MiB, so it can use a repeat that is more than 256 KiB back. Why not 4 MiB for each body: Node.js tells V8 the full window of each open encoder, and under load V8 then runs a full garbage collection for every few responses. When the body waits for its next chunk first, for one turn of the event loop, the stream sends what it holds with the 256 KiB window. So a page shell that waits for slow data, such as a React `<Suspense>` boundary, still goes out at once. Chunks that the body has queued together go out as one, up to 64 KiB, so a rendered page costs fewer flushes. For example, a rendered page of 19 KB that the body queues at once costs one zlib call, not three. When the body ends by the time the stream finishes its last chunk, that chunk and the end of the stream go out together. On the node host, a body that ends with its first chunk, up to 64 KiB for gzip and 256 KiB for brotli, uses a zlib stream from a pool, so a small page costs no new zlib stream. Each encoding keeps up to 16 streams between responses. The gzip streams hold about 4.3 MiB in all. A gzip stream takes only such a body, and only one at least as long as each earlier body of that stream, so the gzip bytes of a body depend on that body alone. A reset gives a brotli stream a new encoder, so its bytes also depend on the body alone. On Bun and Deno, each brotli body gets a new stream, because a reset there loses the quality or gives no bytes. It skips encoded, partial, and `no-transform` responses, and a body under 1,024 bytes: by its `Content-Length`, or a body from a string. It adds `Accept-Encoding` to `Vary` only on a compressible type, the same types that get a copy from the build. A static file with a compressed copy from the build gets that copy, and this plugin skips it. It follows the `q` values of `Accept-Encoding`, and `q=0` refuses an encoding. The host gives the streams. On a host with neither, the plugin does nothing.
 5. `securityHeaders()`: safe default security headers on each response, prerendered pages included. `defaultPlugins({ securityHeaders })` changes them, and `false` turns them off. See [Security headers](#security-headers).
 6. `bodyLimit({ maxBytes })`: a 413 for a request body over `defaultPlugins({ bodyLimit })`, 10 mebibytes (MiB) by default. `false` turns it off. A `Content-Length` that is too large gets the 413 before the app runs. A streamed body errors when it passes the limit. When the app reads the body before it answers, the response becomes a 413. When the app streams the body into its response, the response stream errors. A `bodyLimit` that is not a whole number of 0 or more stops startup. The body streams. The plugin does not read it into memory.
-7. `errors()`, with `defaultPlugins({ errors })`: one sink for the errors of the client code and the 5xx failures of the server. It answers a `POST` to `/_app/issues`, and each other request goes on. See [Errors](#errors).
+7. `errors()`, with `defaultPlugins({ errors })`: one sink for the errors of the client code and the failures of the server. It answers a `POST` to `/_app/issues`, and each other request goes on. See [Errors](#errors).
 8. The plugins of the named options. They see every response, prerendered pages included:
    - `noindex()`, with `defaultPlugins({ noindex })`. See [Preview deploys](#preview-deploys).
    - `buildId()`, on by default. `defaultPlugins({ buildId })` changes it, and `false` turns it off. See [Deploys and open tabs](#deploys-and-open-tabs).
@@ -647,7 +647,7 @@ The client module sends no request of its own and adds no wait. A client navigat
 
 ## Errors
 
-`errors()` gives each error of the app to one sink that the app supplies: the errors of the client code, and the errors that end a request with a 5xx in the server. So the app sends both to one error tracker from the server, with no vendor script in the browser. For the client errors, an inline script in the document sends each error to the server. The setup has three parts, and each part is in the app's own code. The server errors need only the first part.
+`errors()` gives each error of the app to one sink that the app supplies: the errors of the client code, and the errors of the server: each error that ends a request with a 5xx, and each error that the framework catches. So the app sends both to one error tracker from the server, with no vendor script in the browser. For the client errors, an inline script in the document sends each error to the server. The setup has three parts, and each part is in the app's own code. The server errors need only the first part.
 
 1. Turn the plugin on in the server. With no `sink`, each client error is one `client error` line of the [log](#logs), and each server error has its `unhandled error` line already:
 
@@ -725,14 +725,15 @@ With [a CSP for each document](#a-csp-for-each-document), a rendered page trusts
 
 ### Server errors
 
-The sink also gets each error that ends a request with a 5xx in the server, as an event with `side: "server"` and the thrown `error`. Its `source` tells where the error came from:
+The sink also gets the errors of the server, as events with `side: "server"` and the thrown `error`. Its `source` tells where the error came from:
 
 - `pipeline`: a plugin after `errors()`, a route of the app, or the framework threw. The client gets the answer of the app's `onError`, as with no plugin.
-- `framework`: React Router caught the error in a loader, an action, or a render, and answered with an error boundary. The plugin gets it from React Router's `handleError`. Then the app's own `handleError` runs, or with none, the error goes to the console, as React Router does.
+- `framework`: React Router caught the error in a loader, an action, a render, or a streamed promise, and answered with an error boundary. The plugin gets it from React Router's `handleError`, whatever the status of the answer, and also after the answer started. Then the app's own `handleError` runs, or with none, the error goes to the console, as React Router does.
 
 When React Router catches more than one error in a request, such as in a root loader and a child loader, the sink gets one event for each. The plugin does not report a 4xx, such as a thrown `HTTPException` or a path that no route matches, a 5xx with no thrown error, an error with a 4xx `status` that the framework answered with a 500, or a request whose client went away. `maxClientReportsPerMinute` does not count a server error.
 
-- An error after the plugin's stage returns gives no event: a header hook that throws, such as a `contentSecurityPolicy` policy, an error in a streamed body, and an uncaught exception. The server logs each one.
+- An adapter for another framework gives each server error that it catches to `reportFrameworkError` on the Hono context. The plugin sets it before the later stages run, and the error gets `source: "framework"`. The adapter does not give it an answer to the client, such as a 404.
+- An error after the plugin's stage returns that the framework did not catch gives no event: a header hook that throws, such as a `contentSecurityPolicy` policy, an error in a streamed body, and an uncaught exception. The server logs each one.
 - TanStack Start answers an error that it catches in a loader itself, and gives the server no hook. So with TanStack Start, the plugin gets only the errors that reach the pipeline.
 
 ### The endpoint
@@ -787,7 +788,7 @@ An event has these fields:
 
 | Field       | Value                                                                                                                                                                                                |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `side`      | `client` for a report of the browser, `server` for a 5xx of the server.                                                                                                                              |
+| `side`      | `client` for a report of the browser, `server` for an error of the server.                                                                                                                           |
 | `name`      | The name of the error, such as `TypeError`.                                                                                                                                                          |
 | `message`   | The message of the error. A client message is 1,000 characters at most.                                                                                                                              |
 | `frames`    | The frames of the stack, from the frame that threw, 50 at most. Each has `function`, `file` (the URL of the chunk, or the path of the server file), `line`, and `column`.                            |

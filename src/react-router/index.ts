@@ -6,7 +6,6 @@ import {
 	RouterContextProvider,
 } from "react-router";
 import type { HandleErrorFunction, MiddlewareFunction, ServerBuild } from "react-router";
-import { asError } from "../core/log.js";
 import { outsideLogger, requestContextValues } from "../core/request-context.js";
 import type { AppServerEnv, FrameworkRuntime, Mode, RequestContext } from "../core/types.js";
 import { CONTENT_TYPES } from "./content-types.js";
@@ -67,12 +66,11 @@ function withRoutePattern(build: ServerBuild): ServerBuild {
 }
 
 /**
- * `build` with a `handleError` that adds each error that React Router caught
- * in a loader, an action, or a render to `frameworkErrors` on the Hono
- * context, so the `errors` plugin gets it. The plugin reads the status, and reports a
- * 5xx only. Then it does what the app's `handleError` does, or what React
- * Router does with none: it writes the error to the console unless the client
- * left.
+ * `build` with a `handleError` that gives each server error that React Router
+ * caught in a loader, an action, a render, or a streamed promise to
+ * `reportFrameworkError` on the Hono context, so the `errors` plugin gets it.
+ * Then it does what the app's `handleError` does, or what React Router does
+ * with none: it writes the error to the console unless the client left.
  */
 function withFrameworkErrors(build: ServerBuild): ServerBuild {
 	const handleError: HandleErrorFunction =
@@ -90,16 +88,16 @@ function withFrameworkErrors(build: ServerBuild): ServerBuild {
 			module: {
 				...build.entry.module,
 				handleError: (error, args) => {
-					// Why unwrap: React Router gives its own errors in an error response, such as a 404 for a
-					// path that no route matches. Why not each error response: a thrown `data()` has no error.
+					// Why unwrap: React Router gives its own errors in an error response, such as a 500 for an
+					// action with no handler. Why not a 4xx response, such as a 404 for a path that no route
+					// matches: it answers the client. Why not each error response: a thrown `data()` has no error.
 					const isResponse = isRouteErrorResponse(error);
 					const thrown: unknown = isResponse && "error" in error ? error.error : error;
-					if ((!isResponse || thrown != null) && args.context instanceof RouterContextProvider) {
-						const context = args.context.get(honoContext);
-						context.set("frameworkErrors", [
-							...(context.get("frameworkErrors") ?? []),
-							asError(thrown),
-						]);
+					if (
+						(!isResponse || (thrown != null && error.status >= 500)) &&
+						args.context instanceof RouterContextProvider
+					) {
+						args.context.get(honoContext).get("reportFrameworkError")?.(thrown);
 					}
 					handleError(error, args);
 				},

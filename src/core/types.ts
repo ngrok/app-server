@@ -302,11 +302,14 @@ export type AppServerEnv = {
 		 */
 		routePattern?: string;
 		/**
-		 * The errors that the framework caught and answered itself, such as a
-		 * loader error that React Router renders in an error boundary. The
-		 * framework adapter adds to it, and the `errors` plugin reads it.
+		 * Reports a server error that the framework caught and answered itself,
+		 * such as a loader error that React Router renders in an error boundary,
+		 * or an error in a streamed boundary after the answer started. The
+		 * `errors` plugin sets it before its `next()`, and the framework adapter
+		 * calls it for each error, whatever the status of the answer. The adapter
+		 * does not call it for an answer to the client, such as a 404.
 		 */
-		frameworkErrors?: readonly Error[];
+		reportFrameworkError?: (error: unknown) => void;
 		/** The build that the `buildId` plugin sends. The plugin sets it before its `next()`. */
 		buildId?: string | undefined;
 		/** The client's IP address. See `trustedProxyHops` on `createServer`. */

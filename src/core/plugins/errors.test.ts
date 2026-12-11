@@ -588,28 +588,39 @@ describe("errors on the server", () => {
 		expect(waitUntil).toHaveBeenCalledExactlyOnceWith(expect.any(Promise));
 	});
 
-	it("gives the sink each error that the framework caught, for a 5xx only", async () => {
+	it("gives the sink each error that the framework reports, on a 200 and after the answer starts, but not after the client left", async () => {
 		const { events, sink } = recordingSink();
 		const { request } = await testServer({
 			plugins: [errors({ sink })],
 			render: async (incoming, context) => {
 				const { pathname } = new URL(incoming.url);
+				const reportError = context.get("reportFrameworkError");
 				// Why two: a root loader and a child loader can fail in one request.
-				context.set("frameworkErrors", [
-					new Error(`root failed at ${pathname}`),
-					new Error(`child failed at ${pathname}`),
-				]);
-				return new Response("error boundary", { status: pathname === "/missing" ? 404 : 500 });
+				reportError?.(new Error(`root failed at ${pathname}`));
+				reportError?.(new Error(`child failed at ${pathname}`));
+				// Why a stream: a boundary can fail after the shell goes out.
+				const body = new ReadableStream<string>({
+					pull: (controller) => {
+						reportError?.(new Error(`hole failed at ${pathname}`));
+						controller.enqueue("shell");
+						controller.close();
+					},
+				});
+				return new Response(body.pipeThrough(new TextEncoderStream()), { status: 200 });
 			},
 		});
+		const left = new AbortController();
+		left.abort();
 
-		const failed = await request("/dash");
-		const missing = await request("/missing");
+		const page = await request("/dash");
+		const text = await page.text();
+		await (await request("/gone", { signal: left.signal })).text().catch(() => "");
 
-		expect([failed.status, missing.status]).toStrictEqual([500, 404]);
+		expect([page.status, text]).toStrictEqual([200, "shell"]);
 		expect(events.map(({ side, source, message }) => ({ side, source, message }))).toStrictEqual([
 			{ side: "server", source: "framework", message: "root failed at /dash" },
 			{ side: "server", source: "framework", message: "child failed at /dash" },
+			{ side: "server", source: "framework", message: "hole failed at /dash" },
 		]);
 	});
 
@@ -641,7 +652,7 @@ describe("errors on the server", () => {
 				}
 				if (pathname === "/upload") {
 					// Why: a framework answers 500 for the 413 of `bodyLimit` that it caught in an action.
-					context.set("frameworkErrors", [new HTTPException(413)]);
+					context.get("reportFrameworkError")?.(new HTTPException(413));
 					return new Response("error boundary", { status: 500 });
 				}
 				return new Response("busy", { status: 503 });

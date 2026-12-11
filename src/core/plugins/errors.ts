@@ -50,10 +50,11 @@ type AppErrorFields = {
  *
  * - `client`: the inline script of `clientErrorsScript()` sent it. `source`
  *   tells where the browser got it. Each field comes from the client.
- * - `server`: a request failed with a 5xx in the server. `error` is the
- *   thrown error. `source` is `pipeline` for an error that a plugin, a route,
- *   or the framework threw, and `framework` for an error that React Router
- *   caught in a loader, an action, or a render.
+ * - `server`: an error of the server. `error` is the thrown error. `source`
+ *   is `pipeline` for an error that a plugin, a route, or the framework threw,
+ *   which ends the request with a 5xx, and `framework` for an error that the
+ *   framework caught and gave to `reportFrameworkError`, whatever the status
+ *   of the answer.
  */
 export type AppErrorEvent =
 	| (AppErrorFields & { side: "client"; source: ClientErrorSource })
@@ -418,25 +419,14 @@ export function errors({
 		return empty(204);
 	};
 	/**
-	 * Gives the sink each error of a request that failed with a 5xx in a later
-	 * stage. Why not wait: the client waits for this answer. A host that can
-	 * stop the process after the answer, such as Vercel, waits through `waitUntil`.
+	 * Gives the sink the server errors of a request. Why not wait: the client waits for the answer,
+	 * or the error came after the answer started. A host that can stop the process after the
+	 * answer, such as Vercel, waits through `waitUntil`.
 	 */
-	const failed = (context: Context<AppServerEnv>): void => {
-		const caught = context.get("frameworkErrors") ?? [];
-		// Why the status: a 4xx, such as a thrown `HTTPException` or a route that React Router does not
-		// match, is not a server failure. Why `aborted`: the client left, so the error is no failure.
-		if (
-			(context.error == null && caught.length === 0) ||
-			context.res.status < 500 ||
-			context.req.raw.signal.aborted
-		) {
-			return;
-		}
-		const thrown = [
-			...caught.map((error) => ({ error, source: "framework" as const })),
-			...(context.error == null ? [] : [{ error: context.error, source: "pipeline" as const }]),
-		];
+	const report = (
+		context: Context<AppServerEnv>,
+		thrown: readonly { error: Error; source: "pipeline" | "framework" }[],
+	): void => {
 		const sinkContext = { request: context.req.raw };
 		const events = thrown
 			// Why: an error with a 4xx status, such as the `HTTPException` of `bodyLimit` that a
@@ -461,10 +451,24 @@ export function errors({
 		const work = Promise.all(events.map(async (event) => send(context, event, sinkContext)));
 		context.env?.waitUntil?.(work.then(() => undefined));
 	};
-	/** Runs the later stages, then gives the sink their failure. */
+	/**
+	 * Runs the later stages, and gives the sink each error that the framework reports and the error
+	 * of a 5xx. Why a callback for the framework: a framework can catch an error after the answer
+	 * starts, such as in a streamed boundary, or answer 200 for it, such as a client navigation's
+	 * payload, so the plugin cannot read a list once after `next()`.
+	 */
 	const passOn = async (context: Context<AppServerEnv>, next: Next): Promise<void> => {
+		// Why `aborted`: the client left, so the error is no failure.
+		context.set("reportFrameworkError", (error) => {
+			if (!context.req.raw.signal.aborted) {
+				report(context, [{ error: asError(error), source: "framework" }]);
+			}
+		});
 		await next();
-		failed(context);
+		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure.
+		if (context.error != null && context.res.status >= 500 && !context.req.raw.signal.aborted) {
+			report(context, [{ error: context.error, source: "pipeline" }]);
+		}
 	};
 	return optionPlugin("errors", {
 		name: "errors",
