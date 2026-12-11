@@ -66,11 +66,12 @@ function withRoutePattern(build: ServerBuild): ServerBuild {
 }
 
 /**
- * `build` with a `handleError` that gives each server error that React Router
- * caught in a loader, an action, a render, or a streamed promise to
- * `reportFrameworkError` on the Hono context, so the `errors` plugin gets it.
- * Then it does what the app's `handleError` does, or what React Router does
- * with none: it writes the error to the console unless the client left.
+ * `build` with a `handleError` that gives each server error of React Router to
+ * `reportFrameworkError`.
+ *
+ * The errors come from a loader, an action, a render, or a streamed promise.
+ * Then the hook does what the app's `handleError` does, or what React Router
+ * does with none: it writes the error to the console unless the client left.
  */
 function withFrameworkErrors(build: ServerBuild): ServerBuild {
 	const handleError: HandleErrorFunction =
@@ -89,8 +90,7 @@ function withFrameworkErrors(build: ServerBuild): ServerBuild {
 				...build.entry.module,
 				handleError: (error, args) => {
 					// Why unwrap: React Router gives its own errors in an error response, such as a 500 for an
-					// action with no handler. Why not a 4xx response, such as a 404 for a path that no route
-					// matches: it answers the client. Why not each error response: a thrown `data()` has no error.
+					// action with no handler. Why not a 4xx or a thrown `data()`: each one answers the client.
 					const isResponse = isRouteErrorResponse(error);
 					const thrown: unknown = isResponse && "error" in error ? error.error : error;
 					if (

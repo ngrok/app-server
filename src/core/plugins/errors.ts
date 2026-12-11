@@ -79,7 +79,7 @@ export type ErrorsOptions = {
 	 * after the answer, and a host with a `waitUntil` binding, such as the
 	 * vercel handler, keeps the function for it for 3 seconds at most. A sink
 	 * that throws or rejects logs one error line.
-	 * @default one `client error` line of the request's logger for a client error, with the level `error`. A server error already has the `unhandled error` line of the server.
+	 * @default one `client error` line of the request's logger for a client error, with the level `error`. A pipeline error already has the `unhandled error` line of the server, and the framework logs a framework error, such as React Router's `handleError`.
 	 */
 	sink?: (event: AppErrorEvent, context: AppErrorContext) => void | Promise<void>;
 	/** Whether the sink gets an event. Give `false` for noise that the app knows. */
@@ -418,11 +418,7 @@ export function errors({
 		await send(context, event, sinkContext);
 		return empty(204);
 	};
-	/**
-	 * Gives the sink the server errors of a request. Why not wait: the client waits for the answer,
-	 * or the error came after the answer started. A host that can stop the process after the
-	 * answer, such as Vercel, waits through `waitUntil`.
-	 */
+	/** Gives the sink the server errors of a request. */
 	const report = (
 		context: Context<AppServerEnv>,
 		thrown: readonly { error: Error; source: "pipeline" | "framework" }[],
@@ -448,20 +444,26 @@ export function errors({
 		if (events.length === 0) {
 			return;
 		}
+		// Why not wait: the client waits for the answer, or the answer already started. A host that can
+		// stop the process after the answer, such as Vercel, waits through `waitUntil`.
 		const work = Promise.all(events.map(async (event) => send(context, event, sinkContext)));
 		context.env?.waitUntil?.(work.then(() => undefined));
 	};
-	/**
-	 * Runs the later stages, and gives the sink each error that the framework reports and the error
-	 * of a 5xx. Why a callback for the framework: a framework can catch an error after the answer
-	 * starts, such as in a streamed boundary, or answer 200 for it, such as a client navigation's
-	 * payload, so the plugin cannot read a list once after `next()`.
-	 */
+	/** Runs the later stages, and gives the sink each error that the framework reports and the error of a 5xx. */
 	const passOn = async (context: Context<AppServerEnv>, next: Next): Promise<void> => {
-		// Why `aborted`: the client left, so the error is no failure.
+		// Why a callback: a framework can catch an error after the answer starts, such as in a streamed
+		// boundary, or answer 200 for it, such as a client navigation's payload.
 		context.set("reportFrameworkError", (error) => {
-			if (!context.req.raw.signal.aborted) {
+			// Why `aborted`: the client left, so the error is no failure.
+			if (context.req.raw.signal.aborted) {
+				return;
+			}
+			// Why catch: the framework calls this in its own error hook, so a `filter` that throws must not
+			// stop the app's handler or the answer. The log gets the line that a throwing filter gives.
+			try {
 				report(context, [{ error: asError(error), source: "framework" }]);
+			} catch (error_) {
+				context.get("logger").error("unhandled error", { error: asError(error_) });
 			}
 		});
 		await next();

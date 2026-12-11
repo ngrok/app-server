@@ -598,30 +598,58 @@ describe("errors on the server", () => {
 				// Why two: a root loader and a child loader can fail in one request.
 				reportError?.(new Error(`root failed at ${pathname}`));
 				reportError?.(new Error(`child failed at ${pathname}`));
-				// Why a stream: a boundary can fail after the shell goes out.
-				const body = new ReadableStream<string>({
-					pull: (controller) => {
-						reportError?.(new Error(`hole failed at ${pathname}`));
-						controller.enqueue("shell");
-						controller.close();
+				// Why `highWaterMark: 0` and no transform: the hole fails only when the client reads the
+				// body, after the plugin's `next()` returned.
+				const body = new ReadableStream<Uint8Array>(
+					{
+						pull: (controller) => {
+							reportError?.(new Error(`hole failed at ${pathname}`));
+							controller.enqueue(new TextEncoder().encode("shell"));
+							controller.close();
+						},
 					},
-				});
-				return new Response(body.pipeThrough(new TextEncoderStream()), { status: 200 });
+					{ highWaterMark: 0 },
+				);
+				return new Response(body, { status: 200 });
 			},
 		});
 		const left = new AbortController();
 		left.abort();
 
 		const page = await request("/dash");
+		const before = events.map(({ message }) => message);
 		const text = await page.text();
 		await (await request("/gone", { signal: left.signal })).text().catch(() => "");
 
 		expect([page.status, text]).toStrictEqual([200, "shell"]);
+		expect(before).toStrictEqual(["root failed at /dash", "child failed at /dash"]);
 		expect(events.map(({ side, source, message }) => ({ side, source, message }))).toStrictEqual([
 			{ side: "server", source: "framework", message: "root failed at /dash" },
 			{ side: "server", source: "framework", message: "child failed at /dash" },
 			{ side: "server", source: "framework", message: "hole failed at /dash" },
 		]);
+	});
+
+	it("keeps the framework's answer and logs one line when the filter throws on a framework error", async () => {
+		const { request, lines } = await testServer({
+			plugins: [
+				errors({
+					sink: () => {},
+					filter: () => {
+						throw new Error("bad filter");
+					},
+				}),
+			],
+			render: async (_incoming, context) => {
+				context.get("reportFrameworkError")?.(new Error("loader failed"));
+				return new Response("error boundary", { status: 500 });
+			},
+		});
+
+		const response = await request("/dash");
+
+		expect([response.status, await response.text()]).toStrictEqual([500, "error boundary"]);
+		expect(lines.map((line) => line.message)).toStrictEqual(["unhandled error"]);
 	});
 
 	it("gives a server event the build that buildId() sends", async () => {
