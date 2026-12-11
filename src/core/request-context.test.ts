@@ -1,4 +1,5 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Context } from "hono";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "./create-server.js";
@@ -339,6 +340,44 @@ describe("a second copy of the package", () => {
 		}));
 
 		expect(read).toStrictEqual({ inner: undefined, after: "outer" });
+	});
+
+	it("reads its own request when its store shares the storage of the store around it", async () => {
+		const first = await copyOfModule();
+		const second = await copyOfModule();
+		const outerStore = newStore();
+		// Why a copy of the object: the two stores then differ and write to one storage.
+		const alias = { ...outerStore };
+
+		const read = first.withRequestContext(outerStore, scopeOf("outer"), () => ({
+			inner: second.withRequestContext(
+				alias,
+				scopeOf("inner"),
+				() => second.requestContext()?.requestId,
+			),
+			after: first.requestContext()?.requestId,
+		}));
+
+		expect(read).toStrictEqual({ inner: "inner", after: "outer" });
+	});
+
+	it("keeps the request of work that a copy left, after the copy is gone", async () => {
+		const reader = await copyOfModule();
+		let read = (): string | undefined => undefined;
+		// Why a function: no variable of the test then keeps the copy.
+		await (async () => {
+			const gone = await copyOfModule();
+			gone.withRequestContext(newStore(), scopeOf("left"), () => {
+				read = AsyncResource.bind(() => reader.requestContext()?.requestId);
+			});
+		})();
+		await copyOfModule();
+		for (let turn = 0; turn < 5; turn++) {
+			collectGarbage();
+			await sleep(0);
+		}
+
+		expect(read()).toBe("left");
 	});
 
 	it("does not keep the stores of a copy that is gone", async () => {

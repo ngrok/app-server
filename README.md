@@ -168,7 +168,7 @@ After the build and after the prerender pass, `appServer` writes a gzip copy (`.
 
 The build exports `appServer`, and the CLI calls it. So the copy of this package in the build runs the server, and the CLI's copy runs nothing. The CLI refuses a build from a version of this package with another entry protocol.
 
-A React Router app with no Vite plugin also works: `app-server serve build/server/index.js` reads a plain React Router build and runs it with the CLI's copy, the node host, and the default plugins. In that build, a route that reads `appServerContext`, or that calls `shutdownSignal()` or `logger()` outside a request, must import the CLI's copy, so do not bundle `@ngrok/app-server` into it.
+A React Router app with no Vite plugin also works: `app-server serve build/server/index.js` reads a plain React Router build and runs it with the CLI's copy, the node host, and the default plugins. In that build, a route that reads `appServerContext`, or that calls `shutdownSignal()`, `eventStream()`, or `logger()` outside a request, must import the CLI's copy, so do not bundle `@ngrok/app-server` into it.
 
 ## Commands
 
