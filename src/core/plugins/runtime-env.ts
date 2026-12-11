@@ -254,6 +254,7 @@ function injectBeforeHeadEnd(
  */
 export function runtimeEnv<Schema extends StandardSchemaV1>(
 	schema: Schema,
+	// oxlint-disable-next-line eslint/no-restricted-globals -- Why: Node.js, Bun, and Deno each give `process.env`, and the app can pass `source` in its place.
 	{ source = process.env, publicPrefix = "PUBLIC_" }: RuntimeEnvOptions = {},
 ): RuntimeEnv<InferOutput<Schema>> {
 	// Why: each name starts with `""`, so each value, such as a secret, would go into each HTML document.

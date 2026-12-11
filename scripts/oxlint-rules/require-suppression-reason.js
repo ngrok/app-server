@@ -23,7 +23,7 @@ const requireSuppressionReason = {
 					if (match && !/--\s*\S/u.test(match.groups?.rest ?? "")) {
 						context.report({
 							message:
-								"Add a `-- <reason>` clause that names the constraint that makes this rule wrong here. See AGENTS.md.",
+								"Add a `-- <reason>` clause that names the constraint that makes this rule wrong here.",
 							loc: comment.loc,
 						});
 					}

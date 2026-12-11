@@ -19,6 +19,7 @@
     "app-server/multiline-exports": "error",
     "app-server/no-boolean-positional-param": "error",
     "app-server/no-context-var": "error",
+    "app-server/plain-words": "error",
     "app-server/prefer-function-declaration": "error",
     "app-server/prefer-null-check": "error",
     "app-server/prefer-url-parse": "error",
@@ -172,6 +173,20 @@
       }
     },
     {
+      // Why: a plugin and a host pass each body through, so the first byte never waits for the last.
+      "files": ["src/core/plugins/**", "src/node/**"],
+      "rules": {
+        "app-server/no-buffered-body": "error"
+      }
+    },
+    {
+      // Why: a test reads a whole body to assert it.
+      "files": ["**/*.test.ts"],
+      "rules": {
+        "app-server/no-buffered-body": "off"
+      }
+    },
+    {
       // Why: this module exists to end the process.
       "files": ["src/node/exit.ts"],
       "rules": {
@@ -183,6 +198,13 @@
       // else. A host adapter owns the Node.js code, and a framework adapter owns the framework.
       "files": ["src/core/**"],
       "rules": {
+        "eslint/no-restricted-globals": [
+          "error",
+          {
+            "name": "process",
+            "message": "The core reads no process state. Take the value as an argument, and let the host pass it."
+          }
+        ],
         "eslint/no-restricted-imports": [
           "error",
           {
@@ -257,6 +279,7 @@
       // Why: tests run on Node.js and use a host to drive the core.
       "files": ["src/core/**/*.test.ts"],
       "rules": {
+        "eslint/no-restricted-globals": "off",
         "eslint/no-restricted-imports": "off"
       }
     },

@@ -74,6 +74,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
 
       # Use pnpm version from root package.json#packageManager
       - name: Install pnpm 📦
@@ -89,6 +90,11 @@ jobs:
 
       - name: Install Dependencies 📥
         run: pnpm install --frozen-lockfile
+
+      # Why `HEAD^1`: a PR checks out its merge commit, whose first parent is the base branch.
+      - name: Changeset Check 🦋
+        if: github.event_name == 'pull_request'
+        run: node scripts/check.ts --changeset-only --base HEAD^1
 
       - name: Format Check 🎨
         run: pnpm run fmt:check

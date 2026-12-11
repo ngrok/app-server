@@ -30,7 +30,7 @@ const descriptiveNames = {
 				const replacement = REPLACEMENTS.get(identifier.name);
 				if (replacement) {
 					context.report({
-						message: `Name this binding ${replacement}, not \`${identifier.name}\`. See AGENTS.md.`,
+						message: `Name this binding ${replacement}, not \`${identifier.name}\`.`,
 						node: identifier,
 					});
 				}
