@@ -1,10 +1,11 @@
+import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describe, expect, it, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "../create-server.js";
 import { clientErrorsScript } from "../../client/client-errors-script.js";
 import { clientErrorsReactRouter } from "../../client/client-errors.js";
 import { productionSetup, stubFramework, testServer } from "../../test-server.js";
-import type { LogSink } from "../types.js";
+import type { AppServerEnv, LogSink, Plugin } from "../types.js";
 import { assets } from "./static.js";
 import { buildId } from "./build-id.js";
 import { errors } from "./errors.js";
@@ -588,29 +589,119 @@ describe("errors on the server", () => {
 		expect(waitUntil).toHaveBeenCalledExactlyOnceWith(expect.any(Promise));
 	});
 
-	it("gives the sink each error that the framework caught, for a 5xx only", async () => {
+	it("gives the sink each error that the framework reports, on a 200 and after the answer starts, and none after the client left", async () => {
 		const { events, sink } = recordingSink();
 		const { request } = await testServer({
 			plugins: [errors({ sink })],
 			render: async (incoming, context) => {
 				const { pathname } = new URL(incoming.url);
+				const reportError = context.get("reportFrameworkError");
+				const { signal } = context.req.raw;
+				if (signal.aborted) {
+					// Why both: neither the abort nor an error that it causes, such as a failed body read, is a failure.
+					reportError?.(signal.reason);
+					reportError?.(Object.assign(new Error("aborted"), { code: "ECONNRESET" }));
+					return new Response(null, { status: 500 });
+				}
+				// Why: a value that is not an `Error` with a 4xx `status` answers the client too.
+				reportError?.({ name: "ValidationError", message: "invalid name", status: 422 });
+				// Why: a `status` that is no 4xx number, and a value with no string conversion, still fail.
+				reportError?.({ status: 0 });
+				reportError?.(Object.assign(Object.create(null), { status: Symbol("offline") }));
 				// Why two: a root loader and a child loader can fail in one request.
-				context.set("frameworkErrors", [
-					new Error(`root failed at ${pathname}`),
-					new Error(`child failed at ${pathname}`),
-				]);
-				return new Response("error boundary", { status: pathname === "/missing" ? 404 : 500 });
+				reportError?.(new Error(`root failed at ${pathname}`));
+				reportError?.(new Error(`child failed at ${pathname}`));
+				// Why `highWaterMark: 0` and no transform: the hole fails only when the client reads the
+				// body, after the plugin's `next()` returned.
+				const body = new ReadableStream<Uint8Array>(
+					{
+						pull: (controller) => {
+							reportError?.(new Error(`hole failed at ${pathname}`));
+							controller.enqueue(new TextEncoder().encode("shell"));
+							controller.close();
+						},
+					},
+					{ highWaterMark: 0 },
+				);
+				return new Response(body, { status: 200 });
+			},
+		});
+		const left = new AbortController();
+		left.abort();
+
+		const odd = "A non-Error value was thrown: [object Object]";
+
+		const page = await request("/dash");
+		const before = events.map(({ message }) => message);
+		const text = await page.text();
+		await (await request("/gone", { signal: left.signal })).text().catch(() => "");
+
+		expect([page.status, text]).toStrictEqual([200, "shell"]);
+		expect(before).toStrictEqual([odd, odd, "root failed at /dash", "child failed at /dash"]);
+		expect(events.map(({ side, source, message }) => ({ side, source, message }))).toStrictEqual([
+			{ side: "server", source: "framework", message: odd },
+			{ side: "server", source: "framework", message: odd },
+			{ side: "server", source: "framework", message: "root failed at /dash" },
+			{ side: "server", source: "framework", message: "child failed at /dash" },
+			{ side: "server", source: "framework", message: "hole failed at /dash" },
+		]);
+	});
+
+	it("gives the parent's sink a framework error of a sub-app with its own errors(), and the sub-app's sink none of the parent", async () => {
+		const { events, sink } = recordingSink();
+		const child = recordingSink();
+		const inner = new Hono<AppServerEnv>();
+		inner.use(async (context, next) => errors({ sink: child.sink }).middleware?.(context, next));
+		inner.get("/missing", (context) => context.text("not here", 404));
+		inner.get("/page", (context) => {
+			context.get("reportFrameworkError")?.(new Error("db down"));
+			return context.text("error boundary", 500);
+		});
+		const fallback: Plugin = {
+			name: "fallback",
+			middleware: async (context, next) => {
+				await next();
+				if (context.res.status === 404) {
+					context.get("reportFrameworkError")?.(new Error("fallback failed"));
+					context.res = context.text("fallback", 500);
+				}
+			},
+		};
+		const { request } = await testServer({
+			plugins: [errors({ sink }), fallback],
+			routes: (app) => {
+				app.route("/inner", inner);
 			},
 		});
 
-		const failed = await request("/dash");
-		const missing = await request("/missing");
+		const page = await request("/inner/page");
+		const missing = await request("/inner/missing");
 
-		expect([failed.status, missing.status]).toStrictEqual([500, 404]);
-		expect(events.map(({ side, source, message }) => ({ side, source, message }))).toStrictEqual([
-			{ side: "server", source: "framework", message: "root failed at /dash" },
-			{ side: "server", source: "framework", message: "child failed at /dash" },
-		]);
+		expect([page.status, missing.status]).toStrictEqual([500, 500]);
+		expect(events.map(({ message }) => message)).toStrictEqual(["db down", "fallback failed"]);
+		expect(child.events.map(({ message }) => message)).toStrictEqual(["db down"]);
+	});
+
+	it("keeps the framework's answer and logs one line when the filter throws on a framework error", async () => {
+		const { request, lines } = await testServer({
+			plugins: [
+				errors({
+					sink: () => {},
+					filter: () => {
+						throw new Error("bad filter");
+					},
+				}),
+			],
+			render: async (_incoming, context) => {
+				context.get("reportFrameworkError")?.(new Error("loader failed"));
+				return new Response("error boundary", { status: 500 });
+			},
+		});
+
+		const response = await request("/dash");
+
+		expect([response.status, await response.text()]).toStrictEqual([500, "error boundary"]);
+		expect(lines.map((line) => line.message)).toStrictEqual(["unhandled error"]);
 	});
 
 	it("gives a server event the build that buildId() sends", async () => {
@@ -641,7 +732,7 @@ describe("errors on the server", () => {
 				}
 				if (pathname === "/upload") {
 					// Why: a framework answers 500 for the 413 of `bodyLimit` that it caught in an action.
-					context.set("frameworkErrors", [new HTTPException(413)]);
+					context.get("reportFrameworkError")?.(new HTTPException(413));
 					return new Response("error boundary", { status: 500 });
 				}
 				return new Response("busy", { status: 503 });

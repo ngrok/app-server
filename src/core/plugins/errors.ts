@@ -8,6 +8,7 @@ import {
 import type { ClientErrorReport, ClientErrorSource } from "../client-error-report.js";
 import { asError } from "../log.js";
 import { optionPlugin } from "../plugin-options.js";
+import { bindRequestScope } from "../request-context.js";
 import { settlesWithin } from "../settles-within.js";
 import type { AppServerEnv, Plugin, RequestLogger } from "../types.js";
 
@@ -50,10 +51,11 @@ type AppErrorFields = {
  *
  * - `client`: the inline script of `clientErrorsScript()` sent it. `source`
  *   tells where the browser got it. Each field comes from the client.
- * - `server`: a request failed with a 5xx in the server. `error` is the
- *   thrown error. `source` is `pipeline` for an error that a plugin, a route,
- *   or the framework threw, and `framework` for an error that React Router
- *   caught in a loader, an action, or a render.
+ * - `server`: an error of the server. `error` is the thrown error. `source`
+ *   is `pipeline` for an error that a plugin, a route, or the framework threw,
+ *   which ends the request with a 5xx, and `framework` for an error that the
+ *   framework caught and gave to `reportFrameworkError`, whatever the status
+ *   of the answer.
  */
 export type AppErrorEvent =
 	| (AppErrorFields & { side: "client"; source: ClientErrorSource })
@@ -78,7 +80,7 @@ export type ErrorsOptions = {
 	 * after the answer, and a host with a `waitUntil` binding, such as the
 	 * vercel handler, keeps the function for it for 3 seconds at most. A sink
 	 * that throws or rejects logs one error line.
-	 * @default one `client error` line of the request's logger for a client error, with the level `error`. A server error already has the `unhandled error` line of the server.
+	 * @default one `client error` line of the request's logger for a client error, with the level `error`. A pipeline error already has the `unhandled error` line of the server, and the framework logs a framework error, such as React Router's `handleError`.
 	 */
 	sink?: (event: AppErrorEvent, context: AppErrorContext) => void | Promise<void>;
 	/** Whether the sink gets an event. Give `false` for noise that the app knows. */
@@ -417,26 +419,11 @@ export function errors({
 		await send(context, event, sinkContext);
 		return empty(204);
 	};
-	/**
-	 * Gives the sink each error of a request that failed with a 5xx in a later
-	 * stage. Why not wait: the client waits for this answer. A host that can
-	 * stop the process after the answer, such as Vercel, waits through `waitUntil`.
-	 */
-	const failed = (context: Context<AppServerEnv>): void => {
-		const caught = context.get("frameworkErrors") ?? [];
-		// Why the status: a 4xx, such as a thrown `HTTPException` or a route that React Router does not
-		// match, is not a server failure. Why `aborted`: the client left, so the error is no failure.
-		if (
-			(context.error == null && caught.length === 0) ||
-			context.res.status < 500 ||
-			context.req.raw.signal.aborted
-		) {
-			return;
-		}
-		const thrown = [
-			...caught.map((error) => ({ error, source: "framework" as const })),
-			...(context.error == null ? [] : [{ error: context.error, source: "pipeline" as const }]),
-		];
+	/** Gives the sink the server errors of a request. */
+	const report = (
+		context: Context<AppServerEnv>,
+		thrown: readonly { error: Error; source: "pipeline" | "framework" }[],
+	): void => {
 		const sinkContext = { request: context.req.raw };
 		const events = thrown
 			// Why: an error with a 4xx status, such as the `HTTPException` of `bodyLimit` that a
@@ -458,13 +445,54 @@ export function errors({
 		if (events.length === 0) {
 			return;
 		}
+		// Why not wait: the client waits for the answer, or the answer already started. A host that can
+		// stop the process after the answer, such as Vercel, waits through `waitUntil`.
 		const work = Promise.all(events.map(async (event) => send(context, event, sinkContext)));
 		context.env?.waitUntil?.(work.then(() => undefined));
 	};
-	/** Runs the later stages, then gives the sink their failure. */
+	/** Runs the later stages, and gives the sink each error that the framework reports and the error of a 5xx. */
 	const passOn = async (context: Context<AppServerEnv>, next: Next): Promise<void> => {
+		// Why a callback: a framework can catch an error after the answer starts, such as in a streamed
+		// boundary, or answer 200 for it, such as a client navigation's payload.
+		// Why keep the reporter that is there: a sub-app with its own `errors()` runs on the same
+		// context, and the parent's sink still gets each error, as it does for a pipeline error.
+		const outer = context.get("reportFrameworkError");
+		// Why bind: the framework can report from the scope of another request, such as a shared
+		// emitter, and the filter and sink read `requestContext()` of this request.
+		const reportError = bindRequestScope((error: unknown) => {
+			// Why each error: the client left, so the error is no failure. A host does not tell the abort
+			// apart from an error that it causes, such as the `ECONNRESET` of a body read on Node.
+			if (context.req.raw.signal.aborted) {
+				return;
+			}
+			// Why catch: the framework calls this in its own error hook, so a `filter` that throws must not
+			// stop the app's handler or the answer. The log gets the line that a throwing filter gives.
+			try {
+				// Why the status first: `asError` keeps a value that is not an `Error` only as its `cause`.
+				const status: unknown =
+					typeof error === "object" && error != null ? Reflect.get(error, "status") : undefined;
+				if (typeof status === "number" && status >= 400 && status < 500) {
+					return;
+				}
+				report(context, [{ error: asError(error), source: "framework" }]);
+			} catch (error_) {
+				context.get("logger").error("unhandled error", { error: asError(error_) });
+			}
+		});
+		context.set("reportFrameworkError", (error) => {
+			reportError(error);
+			outer?.(error);
+		});
 		await next();
-		failed(context);
+		// Why: a later report of the parent, such as of a fallback page, is not an error of the sub-app.
+		// A body of the sub-app keeps the reporter that it read.
+		if (outer != null) {
+			context.set("reportFrameworkError", outer);
+		}
+		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure.
+		if (context.error != null && context.res.status >= 500 && !context.req.raw.signal.aborted) {
+			report(context, [{ error: context.error, source: "pipeline" }]);
+		}
 	};
 	return optionPlugin("errors", {
 		name: "errors",

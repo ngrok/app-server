@@ -187,9 +187,17 @@ type Attributes = Readonly<Record<string, unknown>>;
  * Hono sends only an `Error` to `onError`, and rethrows any other value.
  */
 export function asError(error: unknown): Error {
-	return error instanceof Error
-		? error
-		: new Error(`A non-Error value was thrown: ${String(error)}`, { cause: error });
+	if (error instanceof Error) {
+		return error;
+	}
+	let text: string;
+	try {
+		text = String(error);
+	} catch {
+		// Why: a value with no string conversion, such as an object with no prototype, throws here.
+		text = Object.prototype.toString.call(error);
+	}
+	return new Error(`A non-Error value was thrown: ${text}`, { cause: error });
 }
 
 /**

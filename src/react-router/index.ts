@@ -6,8 +6,8 @@ import {
 	RouterContextProvider,
 } from "react-router";
 import type { HandleErrorFunction, MiddlewareFunction, ServerBuild } from "react-router";
-import { asError } from "../core/log.js";
 import { outsideLogger, requestContextValues } from "../core/request-context.js";
+import { onResponseSent } from "../core/response-edge.js";
 import type { AppServerEnv, FrameworkRuntime, Mode, RequestContext } from "../core/types.js";
 import { CONTENT_TYPES } from "./content-types.js";
 
@@ -31,6 +31,15 @@ export const appServerContext = createContext<RequestContext>({
 
 /** The Hono context of the request, for {@link recordRoutePattern}. */
 const honoContext = createContext<Context<AppServerEnv>>();
+
+/**
+ * The errors that React Router gave to `handleError` in the request, and,
+ * once the request answered with a 5xx, the reporter of each later error.
+ */
+const caughtErrors = createContext<{
+	errors: unknown[];
+	report: ((error: unknown) => void) | undefined;
+}>();
 
 /**
  * Sets `routePattern` on the Hono context to the route pattern that React
@@ -67,12 +76,12 @@ function withRoutePattern(build: ServerBuild): ServerBuild {
 }
 
 /**
- * `build` with a `handleError` that adds each error that React Router caught
- * in a loader, an action, or a render to `frameworkErrors` on the Hono
- * context, so the `errors` plugin gets it. The plugin reads the status, and reports a
- * 5xx only. Then it does what the app's `handleError` does, or what React
- * Router does with none: it writes the error to the console unless the client
- * left.
+ * `build` with a `handleError` that keeps each error of React Router in
+ * {@link caughtErrors}, for `reportFrameworkError`.
+ *
+ * The errors come from a loader, an action, or a render. Then the hook does
+ * what the app's `handleError` does, or what React Router does with none: it
+ * writes the error to the console unless the client left.
  */
 function withFrameworkErrors(build: ServerBuild): ServerBuild {
 	const handleError: HandleErrorFunction =
@@ -95,11 +104,12 @@ function withFrameworkErrors(build: ServerBuild): ServerBuild {
 					const isResponse = isRouteErrorResponse(error);
 					const thrown: unknown = isResponse && "error" in error ? error.error : error;
 					if ((!isResponse || thrown != null) && args.context instanceof RouterContextProvider) {
-						const context = args.context.get(honoContext);
-						context.set("frameworkErrors", [
-							...(context.get("frameworkErrors") ?? []),
-							asError(thrown),
-						]);
+						const caught = args.context.get(caughtErrors);
+						if (caught.report == null) {
+							caught.errors.push(thrown);
+						} else {
+							caught.report(thrown);
+						}
 					}
 					handleError(error, args);
 				},
@@ -156,7 +166,38 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 			const routerContext = new RouterContextProvider();
 			routerContext.set(appServerContext, requestContextValues(context));
 			routerContext.set(honoContext, context);
-			return handler(request, routerContext);
+			const caught: { errors: unknown[]; report: ((error: unknown) => void) | undefined } = {
+				errors: [],
+				report: undefined,
+			};
+			routerContext.set(caughtErrors, caught);
+			// Why the status: React Router also gives `handleError` an error that answers a 4xx, such as
+			// a thrown `data()` with an `Error` or a cross-origin form post. Why each later error too: a
+			// route middleware can answer, such as with a 504, before its loader fails.
+			const reportFor = (status: number) => {
+				if (status < 500) {
+					return;
+				}
+				caught.report = (error) => {
+					context.get("reportFrameworkError")?.(error);
+				};
+				for (const error of caught.errors.splice(0)) {
+					caught.report(error);
+				}
+			};
+			let response: Response;
+			try {
+				response = await handler(request, routerContext);
+			} catch (error) {
+				// Why the status that went out: a hook after `handleError`, such as `handleDataRequest`,
+				// threw, and the app's `onError` picks the answer.
+				onResponseSent(context, (sent) => {
+					reportFor(sent.status);
+				});
+				throw error;
+			}
+			reportFor(response.status);
+			return response;
 		},
 	};
 }

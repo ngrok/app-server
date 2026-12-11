@@ -1,4 +1,5 @@
-import { RouterContextProvider } from "react-router";
+import { HTTPException } from "hono/http-exception";
+import { data, RouterContextProvider } from "react-router";
 import type { HandleDocumentRequestFunction, ServerBuild } from "react-router";
 import { describe, expect, it } from "vitest";
 import { accessLog } from "../core/plugins/access-log.js";
@@ -142,6 +143,19 @@ describe("runtime", () => {
 				},
 			} as unknown as RouteModule,
 		};
+		build.routes.form = {
+			id: "form",
+			parentId: "root",
+			path: "form",
+			module: {
+				default: () => null,
+				// Why: React Router gives `handleError` the bare `Error` of a thrown `data()`, and answers 422.
+				action: () => {
+					// oxlint-disable-next-line typescript/only-throw-error -- React Router answers a thrown `data()` with its status.
+					throw data(new Error("invalid name"), { status: 422 });
+				},
+			},
+		};
 		const events: AppErrorEvent[] = [];
 		const framework = runtime(build, { mode: "production" });
 		const { request } = await testServer({
@@ -159,8 +173,16 @@ describe("runtime", () => {
 		const failedNull = await request("/api/null");
 		// Why: React Router gives a path that no route matches to handleError as a 404.
 		const missing = await request("/nothing/here");
+		const invalid = await request("/form.data", { method: "POST" });
+		// Why: React Router gives `handleError` an `Error` for a cross-origin form post, and answers 400.
+		const crossOrigin = await request("/form.data", {
+			method: "POST",
+			headers: { Origin: "https://elsewhere.example" },
+		});
 
-		expect([failed.status, failedNull.status, missing.status]).toStrictEqual([500, 500, 404]);
+		expect(
+			[failed, failedNull, missing, invalid, crossOrigin].map(({ status }) => status),
+		).toStrictEqual([500, 500, 404, 422, 400]);
 		expect(
 			events.map((event) => event.side === "server" && [event.source, event.route, event.message]),
 		).toStrictEqual([
@@ -169,6 +191,114 @@ describe("runtime", () => {
 		]);
 		expect(events[0]?.side === "server" && events[0].error).toBe(thrown);
 		expect(handled[0]).toBe(thrown);
+	});
+
+	it("gives the errors plugin the loader error when the app's handleDataRequest throws after it", async () => {
+		const build = documentBuild();
+		build.entry.module.handleError = () => {};
+		build.entry.module.handleDataRequest = (_response, { request: incoming }) => {
+			// Why: the pipeline answers an error with a 4xx `status` with that 4xx, so the loader error
+			// is no server failure.
+			const { searchParams } = new URL(incoming.url);
+			if (searchParams.has("invalid")) {
+				throw new HTTPException(422);
+			}
+			// Why: the default `onError` answers 500 for an error that is no `HTTPException`, whatever its
+			// `status`, so the loader error is a server failure.
+			throw searchParams.has("throttled")
+				? Object.assign(new Error("upstream throttled"), { status: 429 })
+				: new Error("data hook failed");
+		};
+		build.routes.item = {
+			id: "item",
+			parentId: "root",
+			path: "item",
+			module: {
+				default: () => null,
+				loader: () => {
+					throw new Error("db down");
+				},
+			},
+		};
+		const events: AppErrorEvent[] = [];
+		const framework = runtime(build, { mode: "production" });
+		const { request } = await testServer({
+			plugins: [
+				errors({
+					sink: (event) => {
+						events.push(event);
+					},
+				}),
+			],
+			render: framework.fetch,
+		});
+
+		const statuses: number[] = [];
+		for (const path of ["/item.data", "/item.data?invalid", "/item.data?throttled"]) {
+			const response = await request(path);
+			// Why read: the adapter reports when the response is sent.
+			await response.text();
+			statuses.push(response.status);
+		}
+
+		expect(statuses).toStrictEqual([500, 422, 500]);
+		expect(
+			events.map((event) => event.side === "server" && [event.source, event.message]),
+		).toStrictEqual([
+			["pipeline", "data hook failed"],
+			["framework", "db down"],
+			["framework", "db down"],
+		]);
+	});
+
+	it("gives the errors plugin a loader error that comes after a route middleware answered with a 5xx", async () => {
+		const gate = Promise.withResolvers<undefined>();
+		const handled = Promise.withResolvers<unknown>();
+		const build = documentBuild();
+		build.entry.module.handleError = (error) => {
+			handled.resolve(error);
+		};
+		let loading: Promise<unknown> | undefined;
+		build.routes.slow = {
+			id: "slow",
+			parentId: "root",
+			path: "slow",
+			module: {
+				default: () => null,
+				// Why: a timeout middleware answers before the loader ends.
+				middleware: [
+					async (_args, next) => {
+						loading = next();
+						return new Response("timeout", { status: 504 });
+					},
+				],
+				loader: async () => {
+					await gate.promise;
+					throw new Error("db timed out");
+				},
+			},
+		};
+		const events: AppErrorEvent[] = [];
+		const framework = runtime(build, { mode: "production" });
+		const { request } = await testServer({
+			plugins: [
+				errors({
+					sink: (event) => {
+						events.push(event);
+					},
+				}),
+			],
+			render: framework.fetch,
+		});
+
+		const response = await request("/slow.data");
+		await response.text();
+		gate.resolve(undefined);
+		await handled.promise;
+		await loading?.catch(() => undefined);
+
+		expect(response.status).toBe(504);
+		expect(events.map((event) => event.message)).toStrictEqual(["db timed out"]);
 	});
 
 	it("gives the client the build's route manifest, so the route pattern middleware adds no client request", async () => {

@@ -216,6 +216,30 @@ export function requestContext(): RequestContext | undefined {
 			};
 }
 
+/**
+ * `work` that runs in the scope of the request that runs now, also when a
+ * caller in another scope calls it. Outside a request, it gives `work`.
+ */
+export function bindRequestScope<Args extends unknown[]>(
+	work: (...args: Args) => void,
+): (...args: Args) => void {
+	const store = activeStore();
+	const scope = store?.get();
+	if (store == null || scope == null) {
+		return work;
+	}
+	// Why a snapshot when the host has one: the app's own stores, such as one for a tenant, must
+	// hold the values of this request too.
+	const run =
+		store.snapshot?.() ??
+		(<Result>(inner: () => Result) => withRequestContext(store, scope, inner));
+	return (...args) => {
+		run(() => {
+			work(...args);
+		});
+	};
+}
+
 /** The scope of the request that runs, else `undefined`. */
 function currentScope(): RequestScope | undefined {
 	// Why the stores of this copy first: most reads are in a request of this copy, and its own set

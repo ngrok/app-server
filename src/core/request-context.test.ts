@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Context } from "hono";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer, defaultPlugins, serverInternals } from "./create-server.js";
+import { errors } from "./plugins/errors.js";
 import { appFetch, logger, requestContext } from "./request-context.js";
 import { onResponseSent } from "./response-edge.js";
 import { host } from "../node/index.js";
@@ -130,6 +131,44 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 
 			expect(context?.deref() == null).toBe(true);
 		});
+	});
+
+	it("runs the errors() sink in the scope of the request that set the reporter", async () => {
+		const ids = new Map<string, string | undefined>();
+		const seen: (string | undefined)[][] = [];
+		let reportA: ((error: unknown) => void) | undefined;
+		// Why: an app can keep its own request values, such as a tenant, in its own storage.
+		const tenant = new AsyncLocalStorage<string>();
+		const { request } = await serve({
+			plugins: [
+				{
+					name: "tenant",
+					middleware: async (context, next) => tenant.run(context.req.path, next),
+				},
+				errors({
+					sink: (event) => {
+						seen.push([event.path, requestContext()?.requestId, tenant.getStore()]);
+					},
+				}),
+			],
+			render: async (incoming, hono) => {
+				const { pathname } = new URL(incoming.url);
+				ids.set(pathname, requestContext()?.requestId);
+				// Why: a framework can report from the scope of another request, such as a shared emitter.
+				if (pathname === "/a") {
+					reportA = hono.get("reportFrameworkError");
+				} else {
+					reportA?.(new Error("db down"));
+				}
+				return new Response("rendered");
+			},
+		});
+
+		await (await request("/a")).text();
+		await (await request("/b")).text();
+
+		expect(ids.get("/a")).not.toBe(ids.get("/b"));
+		expect(seen).toStrictEqual([["/a", ids.get("/a"), "/a"]]);
 	});
 
 	it("gives the values of the request while its body streams, and after its response ends", async () => {
