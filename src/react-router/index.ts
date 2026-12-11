@@ -156,16 +156,21 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 			routerContext.set(honoContext, context);
 			const caught: unknown[] = [];
 			routerContext.set(caughtErrors, caught);
-			const response = await handler(request, routerContext);
-			// Why the status: React Router also gives `handleError` an error that answers a 4xx, such as
-			// a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
-			// `handleError` before it returns the response.
-			if (response.status >= 500) {
-				for (const error of caught) {
-					context.get("reportFrameworkError")?.(error);
+			let response: Response | undefined;
+			try {
+				response = await handler(request, routerContext);
+				return response;
+			} finally {
+				// Why the status: React Router also gives `handleError` an error that answers a 4xx, such
+				// as a thrown `data()` with an `Error` or a cross-origin form post. Why after: it calls
+				// `handleError` before it returns the response. Why also with no response: a hook after
+				// `handleError`, such as `handleDataRequest`, threw, and the pipeline answers it.
+				if (response == null || response.status >= 500) {
+					for (const error of caught) {
+						context.get("reportFrameworkError")?.(error);
+					}
 				}
 			}
-			return response;
 		},
 	};
 }

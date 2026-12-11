@@ -192,6 +192,47 @@ describe("runtime", () => {
 		expect(handled[0]).toBe(thrown);
 	});
 
+	it("gives the errors plugin the loader error when the app's handleDataRequest throws after it", async () => {
+		const build = documentBuild();
+		build.entry.module.handleError = () => {};
+		build.entry.module.handleDataRequest = () => {
+			throw new Error("data hook failed");
+		};
+		build.routes.item = {
+			id: "item",
+			parentId: "root",
+			path: "item",
+			module: {
+				default: () => null,
+				loader: () => {
+					throw new Error("db down");
+				},
+			},
+		};
+		const events: AppErrorEvent[] = [];
+		const framework = runtime(build, { mode: "production" });
+		const { request } = await testServer({
+			plugins: [
+				errors({
+					sink: (event) => {
+						events.push(event);
+					},
+				}),
+			],
+			render: framework.fetch,
+		});
+
+		const response = await request("/item.data");
+
+		expect(response.status).toBe(500);
+		expect(
+			events.map((event) => event.side === "server" && [event.source, event.message]),
+		).toStrictEqual([
+			["framework", "db down"],
+			["pipeline", "data hook failed"],
+		]);
+	});
+
 	it("gives the client the build's route manifest, so the route pattern middleware adds no client request", async () => {
 		/** A manifest entry for a route with a server loader and no client code. */
 		const entry = (id: string, path: string, parentId?: string) => ({

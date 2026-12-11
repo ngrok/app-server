@@ -801,7 +801,7 @@ An event has these fields:
 
 - For a client error, the server waits for the sink before it answers the report, for 3 seconds at most, so a serverless host does not stop the function before the sink ends. No visitor waits for the answer to a report.
 - For a server error, the 5xx does not wait for the sink. The sink runs on after the answer. On Vercel, the handler keeps the function until the sink ends, for 3 seconds at most. A host adapter for another serverless platform gives the same `waitUntil` binding. On a long-running host, a sink that is still running when the process exits is lost.
-- A sink that throws or rejects logs one `error sink failed` line, and the answer does not change: a 204 for a report, and the 5xx for a server error. A filter that throws is an error of the app: the request gets a 500 and an `unhandled error` line. For a framework error, the answer does not change, and the log gets the `unhandled error` line.
+- A sink that throws or rejects logs one `error sink failed` line, and the answer does not change: a 204 for a report, and the app's answer for a server error. A filter that throws is an error of the app: the request gets a 500 and an `unhandled error` line. For a framework error, the answer does not change, and the log gets the `unhandled error` line.
 - The package has no source maps. A client frame has the URL of the chunk, the line, and the column, and the event has the build. A sink that wants source lines maps them with these values.
 - A client event comes from a browser, so each string in it is input that the server did not write. Encode it before you put it into HTML.
 
