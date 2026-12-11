@@ -558,9 +558,9 @@ async function checkStartEntryAtListen(): Promise<void> {
 	});
 	try {
 		const base = await failed.url;
-		await waitFor(
-			async () => failed.lines.some((line) => line.message === "entry failed"),
-			"`start` loads the server entry when it listens, also one that fails",
+		assert.ok(
+			!failed.lines.some((line) => line.message === "entry failed"),
+			"the first request comes while the load at listen runs",
 		);
 		const page = await fetch(new URL("/", base));
 		assert.equal(

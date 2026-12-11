@@ -2,7 +2,6 @@ import { createServer as createHttpServer } from "node:http";
 import type { Server } from "node:http";
 import { styleText } from "node:util";
 import type { Plugin, ResolvedServerUrls } from "vite";
-import type { ModuleRunner } from "vite/module-runner";
 import { asError, hookSink, textSink } from "../core/log.js";
 import { devServerStage } from "../node/dev-server.js";
 import { exitAfterFlush } from "../node/exit.js";
@@ -10,6 +9,7 @@ import { requestListener } from "../node/response-writer.js";
 import { parsePort } from "../node/tcp.js";
 import { SERVER_ENTRY_ID } from "../vite/entry-source.js";
 import { devUrlLines, devUrls } from "./dev-urls.js";
+import { forgetFailedLoads } from "./forget-failed-loads.js";
 import { loadEntry } from "./load-entry.js";
 import { servedApps } from "./served-apps.js";
 import { boundPort, listenFromPort } from "./start-port.js";
@@ -63,9 +63,13 @@ export async function start(): Promise<void> {
 	});
 	const sink = hookSink(textSink());
 	const apps = servedApps();
+	/** The load of the server entry at listen. It does not reject. */
+	let preload = Promise.resolve();
 
 	const listener = requestListener(async (request, bindings) => {
 		try {
+			// Why wait: a request that joins a load at listen that fails gets its error, and a new load can work.
+			await preload;
 			return await apps.serve(
 				await loadEntry(await ssrRunner().import(SERVER_ENTRY_ID)),
 				async (entry) => entry.fetchDev(request, { bindings, devServer }),
@@ -119,7 +123,7 @@ export async function start(): Promise<void> {
 	// Why now: the first request then waits only for the rest of the import of the server entry.
 	// Why hold it: the module-level code of the entry ran, and a stop signal can come before a request.
 	const runner = ssrRunner();
-	void runner
+	preload = runner
 		.import(SERVER_ENTRY_ID)
 		.then(loadEntry)
 		.then(apps.hold, async () => forgetFailedLoads(runner));
@@ -151,37 +155,6 @@ export async function start(): Promise<void> {
 			});
 			void Promise.all([pluginsStopped, httpClosed, viteClosed]).finally(exitAfterFlush);
 		});
-	}
-}
-
-/**
- * Makes the next import run each module again whose load failed. Why: Vite's runner keeps a load
- * that failed until an edit, and a load at listen can fail for a cause that ends before the first
- * request, such as a local service that still starts. Why only those modules: a module that loaded
- * keeps what it opened and its `import.meta.hot.data`, and `clearCache` drops both.
- */
-async function forgetFailedLoads({ evaluatedModules }: ModuleRunner): Promise<void> {
-	// Why the timer: a load that failed settles before it fires, and a load that still runs must not
-	// hold this function.
-	const later = new Promise<boolean>((resolve) => {
-		setImmediate(resolve, false);
-	});
-	const nodes = [...evaluatedModules.idToModuleMap.values()];
-	const failed = await Promise.all(
-		nodes.map(async (node) =>
-			Promise.race([
-				node.promise?.then(
-					() => false,
-					() => true,
-				) ?? false,
-				later,
-			]),
-		),
-	);
-	for (const [index, node] of nodes.entries()) {
-		if (failed[index] === true) {
-			evaluatedModules.invalidateModule(node);
-		}
 	}
 }
 
