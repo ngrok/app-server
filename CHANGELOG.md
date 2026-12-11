@@ -1,5 +1,19 @@
 # @ngrok/app-server
 
+## 0.6.1
+
+### Patch Changes
+
+- [#116](https://github.com/ngrok/app-server/pull/116) [`ddbe574`](https://github.com/ngrok/app-server/commit/ddbe574be93b8950e58434ed7b86ff03f8070910) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - `requestContext()`, `cspNonce()`, `logger()`, `shutdownSignal()`, and `appFetch()` now read the request from each copy of the package in one process. A Vite RSC app can load two copies, such as one in its `ssr` bundle and one in its `rsc` bundle. Before, in the copy that did not run the request, `requestContext()` and `cspNonce()` gave `undefined`, `logger()` and `shutdownSignal()` gave their values for outside a request, and `appFetch()` threw. So a server component got no nonce and no request ID. Each copy lists its request stores under a key on `globalThis`. The key has a version, so two versions of the package whose scopes differ keep their own lists.
+  
+  A request that starts in the request of another app in the same process, such as through that app's `fetch`, now reads its own request. Before, with two hosts in one copy, it read the request of the app whose host came first. On a host with no request storage, such a request now reads no request, as that host does elsewhere.
+  
+  Outside a request, each copy still has its own `shutdownSignal()` and its own default `logger()`.
+
+- [#115](https://github.com/ngrok/app-server/pull/115) [`887d147`](https://github.com/ngrok/app-server/commit/887d1470f7144d8bd41375a75bd55c00e03e7bc2) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - `app-server start` starts to load the server entry when the server listens. Before, the first request started the load, so the first page after a start waited for the whole import: about 44 ms on an ebi app, as measured in [#101](https://github.com/ngrok/app-server/issues/101). Now the first request waits only for the part of the import that still runs.
+  
+  What changes at startup: the module-level code of the server entry, and of `server.ts`, now runs when the server listens, not at the first request. A stop signal before the first request aborts `shutdownSignal()` and runs each `onShutdown` hook of that app. An entry that fails to load does not stop the server. The first request loads again each module that failed and each module in an import cycle with one, and reports an entry that still fails. A package that Vite leaves external, and that throws when it loads, stays failed until a restart, because Node.js keeps that failure.
+
 ## 0.6.0
 
 ### Minor Changes
