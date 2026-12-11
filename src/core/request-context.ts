@@ -12,31 +12,68 @@ import type {
 } from "./types.js";
 
 /**
- * Where each copy of this package in the process keeps the stores. Why the
+ * Where each copy of this package in the process lists its stores. Why the
  * version: a copy with another shape of `RequestScope` must not read these
  * scopes. Add 1 to it when the shape of `RequestScope` or of its values changes.
  */
-const STORES = Symbol.for("@ngrok/app-server.requestStores@1");
+const COPIES = Symbol.for("@ngrok/app-server.requestStores@1");
 
 /**
- * Each store that a request ran in. Why a set: two entries in one process can
- * have two hosts, and each request uses the store of its own app. Why on
- * `globalThis`: a process can load two copies of this package, such as one in
- * the `ssr` bundle of a Vite RSC app and one in its `rsc` bundle. The copy
- * that runs the pipeline adds the store, and a server component reads it
- * through the other copy.
+ * The key of the stop state in the values of a sent response. Why a shared
+ * symbol: another copy of this package can have made the values, and no other
+ * value has the key.
  */
-const stores = sharedStores();
+const SHUTDOWN = Symbol.for("@ngrok/app-server.shutdown@1");
 
-function sharedStores(): Set<RequestStore> {
-	const known: unknown = Reflect.get(globalThis, STORES);
+/**
+ * Each store that a request of this copy ran in. Why a set: two entries in one
+ * process can have two hosts, and each request uses the store of its own app.
+ */
+const stores = new Set<RequestStore>();
+
+/**
+ * The stores of each copy of this package in the process. Why on `globalThis`:
+ * a process can load two copies, such as one in the `ssr` bundle of a Vite RSC
+ * app and one in its `rsc` bundle. The copy that runs the pipeline adds the
+ * store, and a server component reads it through the other copy. Why weak: a
+ * reload in development can make a new copy, and the stores of the copy
+ * before it must not stay.
+ */
+const copies = sharedCopies();
+copies.add(new WeakRef(stores));
+
+function sharedCopies(): Set<WeakRef<Set<RequestStore>>> {
+	const known: unknown = Reflect.get(globalThis, COPIES);
 	if (known instanceof Set) {
-		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this function sets the key, with a set of stores.
-		return known as Set<RequestStore>;
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this function sets the key, with a set of this type.
+		return known as Set<WeakRef<Set<RequestStore>>>;
 	}
-	const made = new Set<RequestStore>();
-	Reflect.set(globalThis, STORES, made);
+	const made = new Set<WeakRef<Set<RequestStore>>>();
+	Reflect.set(globalThis, COPIES, made);
 	return made;
+}
+
+/** A scope with no request. A request puts it in the store of the request that started it. */
+const HIDDEN: RequestScope = Object.freeze({ context: undefined, values: undefined });
+
+/**
+ * The store whose request runs, else `undefined`. At most one store has a
+ * request, because {@link withRequestContext} hides the request before it.
+ */
+function activeStore(): RequestStore | undefined {
+	for (const copy of copies) {
+		const known = copy.deref();
+		if (known == null) {
+			copies.delete(copy);
+		}
+		for (const store of known ?? []) {
+			const scope = store.get();
+			if (scope?.context != null || scope?.values != null) {
+				return store;
+			}
+		}
+	}
+	return undefined;
 }
 
 /** The {@link RequestContext} values of a request. */
@@ -55,11 +92,15 @@ export function withRequestContext<Result>(
 	scope: RequestScope,
 	work: () => Result,
 ): Result {
+	const outer = activeStore();
+	// Why: an app can call the `fetch` of a second app in the same process. The work of the second
+	// request must read its own request, and no request on a host with no storage.
+	const run = outer == null || outer === store ? work : () => outer.run(HIDDEN, work);
 	if (store == null) {
-		return work();
+		return run();
 	}
 	stores.add(store);
-	return store.run(scope, work);
+	return store.run(scope, run);
 }
 
 /**
@@ -73,7 +114,7 @@ class SentValues implements RequestContext {
 	public readonly cspNonce: string | undefined;
 	public readonly clientAddress: string | undefined;
 	/** The stop state of the app server of the request, for {@link currentShutdown}. */
-	public readonly shutdown: ShutdownState | undefined;
+	public readonly [SHUTDOWN]: ShutdownState | undefined;
 	readonly #sink: LogSink;
 	readonly #method: string;
 	readonly #path: string;
@@ -85,7 +126,7 @@ class SentValues implements RequestContext {
 		this.requestId = context.get("requestId");
 		this.cspNonce = context.get("cspNonce");
 		this.clientAddress = context.get("clientAddress");
-		this.shutdown = context.get("shutdown");
+		this[SHUTDOWN] = context.get("shutdown");
 		this.#sink = sink;
 		this.#method = context.req.method;
 		this.#path = context.req.path;
@@ -162,13 +203,7 @@ export function requestContext(): RequestContext | undefined {
 
 /** The scope of the request that runs, else `undefined`. */
 function currentScope(): RequestScope | undefined {
-	for (const store of stores) {
-		const scope = store.get();
-		if (scope != null) {
-			return scope;
-		}
-	}
-	return undefined;
+	return activeStore()?.get();
 }
 
 /**
@@ -182,11 +217,13 @@ export function currentShutdown(): ShutdownState | undefined {
 	if (context != null) {
 		return context.get("shutdown");
 	}
+	const values = scope?.values;
 	// Why not `instanceof`: another copy of this package can have made the values.
-	const shutdown: unknown =
-		scope?.values != null && "shutdown" in scope.values ? scope.values.shutdown : undefined;
-	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only `SentValues` has the field, of this type.
-	return shutdown as ShutdownState | undefined;
+	if (values == null || !(SHUTDOWN in values)) {
+		return undefined;
+	}
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only `SentValues` sets the key, to a stop state.
+	return values[SHUTDOWN] as ShutdownState | undefined;
 }
 
 /**
