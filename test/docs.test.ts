@@ -33,10 +33,16 @@ function section(markdown: string, heading: string): string {
 	return start === -1 ? "" : markdown.slice(start, end === -1 ? undefined : end);
 }
 
+/** `markdown` with no fenced code block, at any indent. */
+function withoutFences(markdown: string): string {
+	return markdown.replaceAll(/^(?<indent>[ \t]*)```[\s\S]*?^\k<indent>```$/gmu, "");
+}
+
 /** The GitHub anchor of each heading of `markdown`, such as `check-your-work` for `## Check your work`. */
 function headingSlugs(markdown: string): Set<string> {
+	// Why no fences: a `#` comment in a code block is not a heading.
 	return new Set(
-		[...markdown.matchAll(/^#{1,6} (?<text>.+)$/gmu)].map((match) =>
+		[...withoutFences(markdown).matchAll(/^#{1,6} (?<text>.+)$/gmu)].map((match) =>
 			(match.groups?.text ?? "")
 				.toLowerCase()
 				.replaceAll(/[^\p{L}\p{N} _-]/gu, "")
@@ -49,9 +55,17 @@ describe("the agent guide", () => {
 	it("has a file and a heading for each relative link in AGENTS.md and the README", () => {
 		const docs = ["AGENTS.md", "README.md"];
 		const broken = docs.flatMap((doc) =>
-			[...read(doc).matchAll(/\]\((?<target>\.{1,2}\/[^)#\s]+)(?:#(?<anchor>[^)\s]+))?\)/gu)]
+			[
+				...read(doc).matchAll(
+					/\]\((?=[.#])(?<target>\.{1,2}\/[^)#\s]+)?(?:#(?<anchor>[^)\s]+))?\)/gu,
+				),
+			]
 				.filter(({ groups }) => {
-					const file = resolve(root, dirname(doc), groups?.target ?? "");
+					// Why: a link with no file, such as `#requirements`, jumps within its own document.
+					const file =
+						groups?.target == null
+							? resolve(root, doc)
+							: resolve(root, dirname(doc), groups.target);
 					if (!existsSync(file)) {
 						return true;
 					}
@@ -77,8 +91,7 @@ describe("the repo prose", () => {
 				.map((name) => join(".changeset", name)),
 		];
 		const found = docs.flatMap((doc) =>
-			read(doc)
-				.replaceAll(/^```[\s\S]*?^```$/gmu, "")
+			withoutFences(read(doc))
 				.replaceAll(/`[^`\n]*`/gu, "")
 				.split("\n")
 				.flatMap((line) => [...line.matchAll(PLAIN_WORDS)].map((match) => `${doc}: ${match[0]}`)),

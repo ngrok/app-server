@@ -205,11 +205,14 @@ describe.concurrent.each([
 			"// Ensures the stream flushes.\nflush();",
 			"/** Leveraged by the host. */\nexport function f() {}",
 			"// Flush first — the client waits.\nflush();",
+			"// Ensuring the stream flushes.\nflush();",
+			"// Utilizing the host.\nflush();",
 		],
 		valid: [
 			"// Make sure the stream flushes.\nflush();",
 			'const message = "ensure";',
 			"// The insurance field.\nconst insurance = 1;",
+			"/** Call `tools.ensure()` first. */\nexport function f() {}",
 		],
 	},
 	{

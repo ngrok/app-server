@@ -26,9 +26,18 @@ export const BANNED_WORDS = {
 
 /** A banned word in any inflection, such as its plural or past tense, and the em dash. */
 export const PLAIN_WORDS = new RegExp(
-	`\\b(?<word>${Object.keys(BANNED_WORDS).join("|")})(?:s|d|ed|ing|ly)?\\b|(?<dash>—)`,
+	`\\b(?<word>${Object.keys(BANNED_WORDS)
+		// Why: a word that ends in `e` drops it before `ing`.
+		.map((word) => (word.endsWith("e") ? `${word.slice(0, -1)}(?=ing\\b)|${word}` : word))
+		.join("|")})(?:s|d|ed|ing|ly)?\\b|(?<dash>—)`,
 	"giu",
 );
+
+/** The banned word of `match`, in lowercase and with the `e` that its `ing` form drops. */
+export function bannedWord(match) {
+	const word = match.groups?.word?.toLowerCase();
+	return word == null || word in BANNED_WORDS ? word : `${word}e`;
+}
 
 const plainWords = {
 	meta: {},
@@ -36,8 +45,9 @@ const plainWords = {
 		return {
 			Program() {
 				for (const comment of context.sourceCode.getAllComments()) {
-					for (const match of comment.value.matchAll(PLAIN_WORDS)) {
-						const word = match.groups?.word?.toLowerCase();
+					// Why without code spans: a comment can name an API, such as `tools.ensure()`.
+					for (const match of comment.value.replaceAll(/`[^`\n]*`/gu, "").matchAll(PLAIN_WORDS)) {
+						const word = bannedWord(match);
 						context.report({
 							message:
 								word == null
