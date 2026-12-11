@@ -621,6 +621,21 @@ describe("assets", () => {
 		await expect(response.text()).resolves.toBe("Not Found");
 	});
 
+	it("passes a data request with no file to the framework, and still answers a missing asset", async () => {
+		const { request } = await testServer({
+			plugins: [assets(), prerendered()],
+			clientDirectory,
+			framework: { isDataRequest: (path) => path.endsWith("/_data") },
+		});
+
+		// Why: a page at the bare assets path has its data URL under it.
+		const data = await request("/assets/_data");
+		const missing = await request("/assets/entry-old.js");
+
+		await expect(data.text()).resolves.toBe("rendered");
+		expect([missing.status, missing.headers.get("Cache-Control")]).toStrictEqual([404, "no-store"]);
+	});
+
 	it("serves the assets directory that the build recorded with the immutable cache", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "app-server-assets-dir-"));
 		onTestFinished(() => {
