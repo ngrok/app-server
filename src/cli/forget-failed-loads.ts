@@ -27,6 +27,21 @@ export async function forgetFailedLoads(
 		}
 	};
 	collect(evaluatedModules.getModuleByUrl(url));
+	/** Whether `node` imports the module `id`, also through other modules. */
+	const imports = (node: EvaluatedModuleNode, id: string) => {
+		const seen = new Set<string>();
+		const pending = [...node.imports];
+		for (let next = pending.pop(); next != null; next = pending.pop()) {
+			if (next === id) {
+				return true;
+			}
+			if (!seen.has(next)) {
+				seen.add(next);
+				pending.push(...(evaluatedModules.getModuleById(next)?.imports ?? []));
+			}
+		}
+		return false;
+	};
 	const forget = (node: EvaluatedModuleNode) => {
 		// Why the ID check: a full reload replaces the graph, and the hot state at the URL is then the new module's.
 		if (
@@ -36,6 +51,12 @@ export async function forgetFailedLoads(
 		) {
 			return;
 		}
+		// Why only cycle partners: an importer outside a cycle that loaded caught the error, and it keeps
+		// no export of this load. Why from `imports`: Vite leaves an `importers` edge that an edit removed.
+		const partners = Array.from(node.importers, (id) => evaluatedModules.getModuleById(id)).filter(
+			(importer): importer is EvaluatedModuleNode =>
+				importer != null && importer.imports.has(node.id) && imports(node, importer.id),
+		);
 		evaluatedModules.invalidateModule(node);
 		// Why: the runner keeps the hot context of the module, so the next load adds its listeners to
 		// those of this load. Vite drops them so when it makes a new context.
@@ -56,12 +77,13 @@ export async function forgetFailedLoads(
 		if (hot != null) {
 			hot.callbacks = [];
 		}
-		// Why its importers: in an import cycle, an importer can load with the exports of this load.
-		for (const id of node.importers) {
-			const importer = evaluatedModules.getModuleById(id);
-			if (importer != null) {
-				forget(importer);
-			}
+		// Why: in an import cycle, an importer can load with the exports of this load. Why when it
+		// settles: Vite marks a node loaded when its load ends, also when a newer load of it runs.
+		for (const partner of partners) {
+			const forgetPartner = () => {
+				forget(partner);
+			};
+			void partner.promise?.then(forgetPartner, forgetPartner);
 		}
 	};
 	for (const [node, load] of loads) {

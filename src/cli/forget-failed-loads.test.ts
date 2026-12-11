@@ -198,4 +198,63 @@ describe("forgetFailedLoads", () => {
 
 		await expect.poll(() => runs()["probe from late 2"]).toBeDefined();
 	});
+
+	it("keeps a module that loaded and caught the error of a module it imports", async () => {
+		const { runner, runs } = await runnerFor({
+			"optional.js": 'throw new Error("optional fails");',
+			"service.js": [
+				'await import("./optional.js").catch(() => {});',
+				'export const opens = run("service");',
+			].join("\n"),
+			"plugin.js": 'export { opens } from "./service.js";',
+			"entry.js": [
+				'import "./service.js";',
+				'if (run("entry") === 1) throw new Error("entry fails once");',
+			].join("\n"),
+		});
+		await runner.import("/plugin.js");
+
+		await expect(runner.import("/entry.js")).rejects.toThrow("entry fails once");
+
+		await forgetFailedLoads(runner, "/entry.js");
+
+		await expect(runner.import("/entry.js")).resolves.toBeDefined();
+		expect(runs().service).toStrictEqual([0]);
+	});
+
+	it("lets a module that still runs finish its load before it loads again", async () => {
+		const gates = {
+			old: Promise.withResolvers<undefined>(),
+			resume: Promise.withResolvers<undefined>(),
+		};
+		Object.assign(globalThis, { forgetFailedLoadsGates: gates });
+		const { runner, runs } = await runnerFor({
+			"service.js": 'if (run("service") === 1) throw new Error("service fails once");',
+			"a.js": [
+				'const count = run("a");',
+				"const { old, resume } = globalThis.forgetFailedLoadsGates;",
+				'try { await import("./service.js"); } catch (error) { await old.promise; throw error; }',
+				"if (count === 2) await resume.promise;",
+				'await import("./b.js");',
+				"export const ok = true;",
+			].join("\n"),
+			"b.js": 'import "./a.js";',
+		});
+		const failed = runner.import("/a.js");
+		failed.catch(() => {});
+
+		await expect.poll(() => runs().service).toStrictEqual([0]);
+
+		const joined = runner.import("/a.js");
+		await forgetFailedLoads(runner, "/a.js");
+		gates.old.resolve(undefined);
+
+		await expect(joined).rejects.toThrow("service fails once");
+		expect(runs().a).toStrictEqual([0]);
+
+		gates.resume.resolve(undefined);
+		const retry = runner.import<{ ok: boolean }>("/a.js");
+
+		await expect(retry).resolves.toMatchObject({ ok: true });
+	});
 });
