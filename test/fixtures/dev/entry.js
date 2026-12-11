@@ -1,10 +1,21 @@
 // A server build entry for the `app-server start` check in `test/runtimes.ts`.
 import { join } from "node:path";
-import { createEntry, createServer } from "../../../dist/index.js";
+import { createEntry, createServer, shutdownSignal } from "../../../dist/index.js";
 import { host } from "../../../dist/node.js";
 
-// Why: the check sees when `start` loads this module.
-process.stdout.write(`${JSON.stringify({ message: "entry loaded" })}\n`);
+function report(message) {
+	process.stdout.write(`${JSON.stringify({ message })}\n`);
+}
+
+// Why: with `ENTRY_FAILS_ONCE`, the first load fails, as a load does whose local service still starts.
+globalThis.entryLoads = (globalThis.entryLoads ?? 0) + 1;
+if (process.env.ENTRY_FAILS_ONCE != null && globalThis.entryLoads === 1) {
+	report("entry failed");
+	throw new Error("The first load of the entry fails.");
+}
+
+// Why: the check sees that a stop signal aborts the signal that module-level code reads.
+shutdownSignal().addEventListener("abort", () => report("entry saw shutdown"), { once: true });
 
 export const appServer = createEntry({
 	app: createServer(),
@@ -19,3 +30,6 @@ export const appServer = createEntry({
 		},
 	}),
 });
+
+// Why last: the check sees when `start` loaded this module in full.
+report("entry loaded");

@@ -10,6 +10,11 @@ type ServedApps = {
 		handle: (entry: AppServerEntry) => Promise<Result>,
 	) => Promise<Result>;
 	/**
+	 * Tracks an entry that loaded with no request, so that its app stops as an
+	 * app that took a request does. Why: the module-level code of the entry ran.
+	 */
+	hold: (entry: AppServerEntry) => void;
+	/**
 	 * At exit: aborts `shutdownSignal()` and runs the `onShutdown` hooks of each
 	 * app still held. Resolves when the hooks finish or pass the deadline.
 	 */
@@ -36,6 +41,15 @@ export function servedApps(): ServedApps {
 		}
 	};
 	return {
+		hold: (entry) => {
+			if (current == null) {
+				current = { entry, pending: 0, replaced: false };
+				served.add(current);
+			} else if (current.entry.app !== entry.app) {
+				// Why: a request took a newer app first, so no request comes for this one.
+				void retire({ entry, pending: 0, replaced: true });
+			}
+		},
 		serve: async (entry, handle) => {
 			if (current?.entry.app === entry.app) {
 				current.entry = entry;

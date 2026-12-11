@@ -31,8 +31,9 @@ export default {
 		// Why: `start` serves HTTP only, and the check sees that it says so and keeps Vite's host check.
 		// With `DEV_HTTPS=false`, the check sees no warning for the value that has HTTPS off in `vite dev`.
 		https: process.env.DEV_HTTPS === "false" ? false : {},
-		// Why only with `BROWSER`: the check gives a script. A run by hand opens no browser.
-		open: process.env.BROWSER != null,
+		// Why only with `BROWSER`: the check gives a script. A run by hand opens no browser. Why not
+		// an empty one: a check that must get no request sets it so, also when its parent has a browser.
+		open: Boolean(process.env.BROWSER),
 	},
 	plugins: [
 		{

@@ -15,11 +15,13 @@ import { boundPort, listenFromPort } from "./start-port.js";
 
 /**
  * Runs the app in development: the same pipeline as production, with Vite in
- * middleware mode inside it. Each request loads the server entry through
- * Vite's SSR runner, so an edit to a route or to the app's `server.ts` applies
- * at once. The first load starts when the server listens, so the first request
- * does not wait for it. HMR shares the port. Vite's plugins get the CLI's HTTP
- * server as `server.httpServer`, and its URLs as `server.resolvedUrls`.
+ * middleware mode inside it.
+ *
+ * Each request loads the server entry through Vite's SSR runner, so an edit to
+ * a route or to the app's `server.ts` applies at once. The first load starts
+ * when the server listens, so the first request waits only for the rest of it.
+ * HMR shares the port. Vite's plugins get the CLI's HTTP server as
+ * `server.httpServer`, and its URLs as `server.resolvedUrls`.
  *
  * The port is `--port`, else `PORT`, else Vite's `server.port`. When that port is in use, the
  * server tries each next port, unless Vite's `server.strictPort` is true. The
@@ -113,11 +115,18 @@ export async function start(): Promise<void> {
 			);
 		},
 	});
-	// Why now: the first request then does not wait for the import of the server entry. Why the
-	// catch: each request imports the entry again, so a request reports an entry that fails.
-	void ssrRunner()
+	// Why now: the first request then waits only for the rest of the import of the server entry.
+	// Why hold it: the module-level code of the entry ran, and a stop signal can come before a request.
+	const runner = ssrRunner();
+	void runner
 		.import(SERVER_ENTRY_ID)
-		.catch(() => undefined);
+		.then(loadEntry)
+		.then(apps.hold, () => {
+			// Why: Vite's runner keeps a load that failed until an edit. A load at listen can fail for a
+			// cause that ends before the first request, such as a local service that still starts. The
+			// first request then loads the entry again, and reports an entry that still fails.
+			runner.clearCache();
+		});
 	logger.info("");
 	for (const line of devUrlLines(viteServer.resolvedUrls ?? { local: [], network: [] })) {
 		logger.info(line);

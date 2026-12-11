@@ -69,6 +69,51 @@ describe("servedApps", () => {
 		expect(current.stopPlugins).toHaveBeenCalledTimes(1);
 	});
 
+	it("at exit, aborts the signal and stops the plugins of an app that took no request", async () => {
+		const apps = servedApps();
+		const loaded = entryFor();
+		apps.hold(loaded);
+
+		await apps.stopAll();
+
+		expect(loaded.abortShutdownSignal).toHaveBeenCalledTimes(1);
+		expect(loaded.stopPlugins).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops an app that took no request when a request comes for a new app", async () => {
+		const apps = servedApps();
+		const loaded = entryFor();
+		apps.hold(loaded);
+
+		await apps.serve(entryFor(), async () => "new app");
+
+		expect(loaded.stopPlugins).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the app of a request when the same app loads with no request", async () => {
+		const apps = servedApps();
+		const app = createServer({ plugins: [] });
+		const current = entryFor(app);
+		await apps.serve(current, async () => "current app");
+
+		apps.hold(entryFor(app));
+		await apps.stopAll();
+
+		expect(current.stopPlugins).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops an app at once that loads with no request after a request took a newer app", async () => {
+		const apps = servedApps();
+		const current = entryFor();
+		await apps.serve(current, async () => "newer app");
+		const late = entryFor();
+
+		apps.hold(late);
+
+		expect(late.stopPlugins).toHaveBeenCalledTimes(1);
+		expect(current.stopPlugins).not.toHaveBeenCalled();
+	});
+
 	it("at exit, resolves only when the plugins have stopped", async () => {
 		const apps = servedApps();
 		const current = entryFor();

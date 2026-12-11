@@ -2,6 +2,6 @@
 "@ngrok/app-server": patch
 ---
 
-`app-server start` loads the server entry when the server listens. Before, the first request loaded it, so the first page after a start waited for the import: about 44 ms on an ebi app, as measured in #101.
+`app-server start` starts to load the server entry when the server listens. Before, the first request started the load, so the first page after a start waited for the whole import: about 44 ms on an ebi app, as measured in #101. Now the first request waits only for the part of the import that still runs.
 
-What changes at startup: the module-level code of the server entry, and of `server.ts`, now runs when the server listens, not at the first request. An entry that fails to load does not stop the server. The first request reports the error, as before.
+What changes at startup: the module-level code of the server entry, and of `server.ts`, now runs when the server listens, not at the first request. A stop signal before the first request aborts `shutdownSignal()` and runs each `onShutdown` hook of that app. An entry that fails to load does not stop the server. The first request loads it again, so modules that loaded before the failure run again, and that request reports an entry that still fails.
