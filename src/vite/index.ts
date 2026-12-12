@@ -44,6 +44,7 @@ import { scriptHashesOf } from "../node/script-hashes.js";
 import { node } from "../node/vite.js";
 import { reactRouterAdapter } from "../react-router/vite.js";
 import { tanstackStartAdapter } from "../tanstack-start/vite.js";
+import { writeCompileCache } from "./compile-cache.js";
 import { RESOLVED_SERVER_ENTRY_ID, SERVER_ENTRY_ID, serverEntrySource } from "./entry-source.js";
 import {
 	copyPackages,
@@ -211,6 +212,20 @@ export type AppServerOptions = {
 	 * @default "/_app/issues"
 	 */
 	clientErrorsPath?: string;
+	/**
+	 * Whether the build writes the compile cache of Node.js for the server
+	 * build, into `.compile-cache` next to the server entry, and the entry
+	 * reads it. A start of the server then compiles no module that is in the
+	 * cache. To write it, the build loads the server entry once in a new
+	 * Node.js process, so the module-level code of the app runs at build time.
+	 * Set `false` when that code must not run in the build.
+	 *
+	 * The cache is for the Node.js version and the CPU architecture of the
+	 * build. A server on another version or architecture, a build that moved
+	 * with no cache, and Bun and Deno compile each module as before.
+	 * @default true
+	 */
+	compileCache?: boolean;
 };
 
 /** The built-in framework adapters, each with the name of the Vite plugin that marks its framework. */
@@ -960,7 +975,7 @@ function filesInside(directory: string): string[] {
  */
 export function appServer(options: AppServerOptions = {}): Plugin[] {
 	const host = options.host ?? node();
-	const { clientErrorsPath } = options;
+	const { clientErrorsPath, compileCache = true } = options;
 	if (clientErrorsPath != null) {
 		checkRequestPath({ plugin: "appServer", option: "clientErrorsPath", path: clientErrorsPath });
 		// Why: the browser resolves the path, such as `/a/../b` to `/b` and `//host/b` to another
@@ -999,6 +1014,12 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				);
 				writeAllCopies(clientDirectory, copyOptions(builder.config));
 				buildLoggers.set(builder.config.root, builder.config.logger);
+				// Why before the output of the host: a host that copies the server build takes the cache too.
+				// Why only an entry that exists: a build can have no server, such as a build of the client alone.
+				const entryFile = join(outDir(builder.config, SERVER_ENVIRONMENT), SERVER_ENTRY_FILE);
+				if (compileCache && existsSync(entryFile)) {
+					writeCompileCache(entryFile, { logger: builder.config.logger });
+				}
 				host.output?.(hostOutput(builder.config));
 			},
 		},
@@ -1101,6 +1122,8 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				host,
 				appModule,
 				clientErrorsPath,
+				// Why a build only: development has no build directory.
+				compileCache: compileCache && this.environment.mode === "build",
 				clientDirectory:
 					this.environment.mode === "build"
 						? `new URL(${JSON.stringify(`${fromEntry}/`)}, import.meta.url).href`
