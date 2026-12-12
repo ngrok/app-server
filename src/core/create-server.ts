@@ -131,7 +131,8 @@ function checkPluginObjects(plugins: unknown): void {
  * function made in `prepare` keeps the `SetupInfo`, and so the script hashes
  * of each page, for the life of the server.
  */
-const frameworkRoute: Handler<AppServerEnv> = async (context) =>
+// oxlint-disable-next-line typescript/promise-function-async -- Hono awaits the framework's promise.
+const frameworkRoute: Handler<AppServerEnv> = (context) =>
 	context.env.framework.fetch(context.req.raw, context);
 
 // Why a WeakMap: only this copy of the package reads an app's internals, through `createEntry`.
@@ -465,6 +466,14 @@ export function createServer({
 	const stages = plugins.flatMap(({ middleware, etagPart }) =>
 		middleware == null && etagPart == null ? [] : [{ middleware, etagPart }],
 	);
+	type Answer = Awaited<ReturnType<NonNullable<Plugin["middleware"]>>>;
+	type Run = {
+		context: Context<ServerEnv, string>;
+		rest: Next;
+		reached: number;
+		answer: (response: Answer) => undefined | Promise<void>;
+		fail: (error: unknown) => Promise<void>;
+	};
 	/**
 	 * Runs the stage at `index` for the request of `run`. The stage runs each
 	 * later stage through its `next`. After the last stage, `run.rest` runs the
@@ -477,20 +486,18 @@ export function createServer({
 	 * `Error`, it answers each thrown value with `onError` at the stage that
 	 * threw, so each earlier plugin sees that answer after its `next()`.
 	 */
-	const runStage = async (
-		run: { context: Context<ServerEnv, string>; rest: Next; reached: number },
-		index: number,
-	): Promise<void> => {
+	// oxlint-disable-next-line typescript/promise-function-async -- one pair of callbacks per request saves an async function's promise at each stage.
+	const runStage = (run: Run, index: number): Promise<void> => {
 		if (index <= run.reached) {
-			throw new Error("next() called multiple times");
+			return Promise.reject(new Error("next() called multiple times"));
 		}
 		run.reached = index;
 		const { context } = run;
 		const stage = stages[index];
 		try {
 			if (stage == null) {
-				await run.rest();
-				return;
+				// Why discard the value: Hono's `next()` resolves to the context, even when no route answered.
+				return run.rest().then(() => undefined, run.fail);
 			}
 			// Why locals: a call through `stage` makes this copy the `this` of the plugin's function.
 			const { middleware, etagPart } = stage;
@@ -498,17 +505,12 @@ export function createServer({
 			if (part != null) {
 				context.set("etagParts", [...(context.get("etagParts") ?? []), part]);
 			}
-			// oxlint-disable-next-line typescript/promise-function-async -- `runStage` is async, and a second async function costs each stage a promise.
+			// oxlint-disable-next-line typescript/promise-function-async -- `runStage` already returns a promise.
 			const next = () => runStage(run, index + 1);
-			const answer = await (middleware == null ? next() : middleware(context, next));
-			// Why a truthy test: as in Hono, a value such as `false` from `allowed && next()` is no answer.
-			// Why `finalized`: a response that a stage returns after its `next()` does not replace the answer.
-			if (answer && !context.finalized) {
-				context.res = answer;
-			}
+			const pending = middleware == null ? next() : middleware(context, next);
+			return Promise.resolve(pending).then(run.answer, run.fail);
 		} catch (error) {
-			context.error = asError(error);
-			context.res = await onError(context.error, context);
+			return run.fail(error);
 		}
 	};
 	app.use(async (context, next) => {
@@ -536,7 +538,23 @@ export function createServer({
 		const scope: RequestScope = { context, values: undefined };
 		// Why finish in the request context: a header hook can read `requestContext()`.
 		await withRequestContext(requestStore, scope, async () => {
-			await runStage({ context, rest: next, reached: -1 }, 0);
+			const fail = async (error: unknown) => {
+				context.error = asError(error);
+				context.res = await onError(context.error, context);
+			};
+			const answer = (response: Answer): undefined | Promise<void> => {
+				// Why a truthy test: as in Hono, a value such as `false` from `allowed && next()` is no answer.
+				// Why `finalized`: a response that a stage returns after its `next()` does not replace the answer.
+				if (response && !context.finalized) {
+					try {
+						context.res = response;
+					} catch (error) {
+						return fail(error);
+					}
+				}
+				return undefined;
+			};
+			await runStage({ context, rest: next, reached: -1, answer, fail }, 0);
 			// Why here: Hono makes this check after this stage returns. By then, with no edge, the
 			// header hooks have made an empty 200 the response of the request.
 			if (!context.finalized) {
