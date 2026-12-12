@@ -391,7 +391,8 @@ function finishFrom(
 	from: number,
 ): Promise<void> | undefined {
 	const { hooks, reports, edge } = finish;
-	const base = from < 0 ? [] : headerList(context.res.headers);
+	// Why count all hooks: if the outermost hook throws, a wrapper still needs a writable error response.
+	const base = hooks.length === 0 ? [] : headerList(context.res.headers);
 	// Why a copy with an edge: the edge compares the response that the listener gets with `base`.
 	const head = edge == null || from < 0 ? base : [...base];
 	if (from >= 0) {
@@ -411,7 +412,7 @@ function finishFrom(
 		}
 		return undefined;
 	}
-	if (from < 0) {
+	if (hooks.length === 0) {
 		reportResponse(context, reports, undefined);
 		return undefined;
 	}

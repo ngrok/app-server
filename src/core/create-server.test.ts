@@ -460,14 +460,54 @@ describe("createServer", () => {
 		const { request } = await testServer({
 			plugins: [throwsInHook],
 			routes: (app) => {
-				app.onError(async (error, context) => context.text(`custom: ${error.message}`, 503));
+				app.onError(async (error, context) =>
+					context.req.path === "/redirect"
+						? Response.redirect("https://example.com/")
+						: context.text(`custom: ${error.message}`, 503),
+				);
 			},
 		});
 
 		const response = await request("/");
+		const redirect = await request("/redirect");
+		redirect.headers.set("X-Wrapper", "ok");
 
 		expect([response.status, await response.text()]).toStrictEqual([503, "custom: hook failed"]);
+		expect(redirect.headers.get("Location")).toBe("https://example.com/");
+		expect(redirect.headers.get("X-Wrapper")).toBe("ok");
 	});
+
+	it.each([false, true])(
+		"reads the final headers without plugins (replacement: %s)",
+		async (replace) => {
+			const app = createServer({ plugins: [] });
+			const original = new Response(null, { headers: { "X-Old": "drop" } });
+			const iterate = vi.spyOn(original.headers, Symbol.iterator);
+			app.get("/", () => original);
+			const edge = new ResponseEdge();
+			const response = await app.fetch(new Request("http://localhost/"), {
+				edge,
+				framework: stubFramework(renderedFramework),
+			});
+
+			expect(iterate).not.toHaveBeenCalled();
+
+			const final = replace ? new Response(null) : response;
+			final.headers.delete("X-Old");
+			final.headers.set("X-New", "ok");
+			final.headers.append("Set-Cookie", "a=1");
+			final.headers.append("Set-Cookie", "b=2");
+
+			expect(edge.headersFor(final)).toStrictEqual([
+				"set-cookie",
+				"a=1",
+				"set-cookie",
+				"b=2",
+				"x-new",
+				"ok",
+			]);
+		},
+	);
 
 	it("starts the tcp listener when a caller gives no start options", async () => {
 		const started = await tcp({ port: 0, host: "127.0.0.1" }).start(async () => new Response("ok"));
