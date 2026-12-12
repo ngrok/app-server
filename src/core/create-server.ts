@@ -374,11 +374,22 @@ export type CreateServerOptions = {
  * proxies, or `undefined` when the header has no address.
  */
 function forwardedClient(header: string | undefined, hops: number): string | undefined {
-	const addresses = (header ?? "")
-		.split(",")
-		.map((address) => address.trim())
-		.filter((address) => address !== "");
-	return addresses[Math.max(0, addresses.length - hops)];
+	if (header == null) {
+		return undefined;
+	}
+	let client: string | undefined;
+	let remaining = hops;
+	let end = header.length;
+	while (end > 0 && remaining > 0) {
+		const comma = header.lastIndexOf(",", end - 1);
+		const address = header.slice(comma + 1, end).trim();
+		if (address !== "") {
+			client = address;
+			remaining -= 1;
+		}
+		end = comma;
+	}
+	return client;
 }
 
 /**
