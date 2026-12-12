@@ -156,6 +156,21 @@ function writeEmpty(status: number, outgoing: ServerResponse, head: string[]): v
 }
 
 /**
+ * Whether `outgoing` writes with the methods of Node.js. Why: the app gets
+ * `outgoing` as a binding, and a wrapper of its `write` or `end`, such as one
+ * from a Node.js middleware, can change the chunk that it gets. Kept bytes
+ * must never change, so they go only to the methods of Node.js.
+ */
+function writesWithNode(outgoing: ServerResponse): boolean {
+	return (
+		// oxlint-disable-next-line typescript/unbound-method -- the methods are compared, not called.
+		outgoing.write === ServerResponse.prototype.write &&
+		// oxlint-disable-next-line typescript/unbound-method -- the methods are compared, not called.
+		outgoing.end === ServerResponse.prototype.end
+	);
+}
+
+/**
  * Writes the head and the body of `response`, with `head` in place of its
  * headers. `source` is the reader of the body, or all of its bytes when the
  * body is a `wholeBody` that no one read.
@@ -230,7 +245,8 @@ async function writeBody(
  *   out with its `Content-Length`, in one socket write with the head.
  * - A `wholeBody` that no stage read, such as a static file that the server
  *   keeps in memory, goes out from the bytes that the server keeps, with no
- *   copy and no read.
+ *   copy and no read. When the app wrapped `write` or `end` of `outgoing`,
+ *   the wrapper gets a copy, so it cannot change the kept bytes.
  * - When the first chunk is not ready, the head goes out at once, so an event
  *   stream opens at once. A stream of the host's gzip whose source gave bytes
  *   is the exception: zlib finishes it soon, so the head waits for it.
@@ -274,7 +290,7 @@ async function writeResponse(
 		reader?.cancel().catch(() => {});
 	});
 	try {
-		const whole = body == null ? undefined : wholeBytes(body);
+		const whole = body == null || !writesWithNode(outgoing) ? undefined : wholeBytes(body);
 		reader = whole == null ? body?.getReader() : undefined;
 		// Why strict: Node then throws for a body that is longer or shorter than its `Content-Length`.
 		outgoing.strictContentLength = true;

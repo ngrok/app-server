@@ -1,4 +1,4 @@
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, ServerResponse } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { buffer } from "node:stream/consumers";
@@ -15,9 +15,12 @@ import { streamingCompress } from "../core/plugins/streaming-compress.js";
 import type { FrameworkRuntime, Plugin } from "../core/types.js";
 import { wholeBody, wholeBytes } from "../core/whole-body.js";
 import { testServer } from "../test-server.js";
+import type { NodeBindings } from "./dev-server.js";
 import { tcp } from "./tcp.js";
 
 const encoder = new TextEncoder();
+// oxlint-disable-next-line typescript/unbound-method -- a wrapper calls them with the response as `this`.
+const { write: nodeWrite, end: nodeEnd } = ServerResponse.prototype;
 const page = `<main>${"<p>row</p>".repeat(300)}</main>`;
 
 /** Serves `render` with `plugins` on the node host's TCP listener, and gives its URL. */
@@ -658,6 +661,48 @@ describe("the node response writer", () => {
 		const second = await fetch(url);
 
 		expect([await first.text(), await second.text()]).toStrictEqual(["<P>KEPT</P>", "<P>KEPT</P>"]);
+		expect(new TextDecoder().decode(kept)).toBe("<p>kept</p>");
+	});
+
+	it("gives a wrapper of the Node.js response a copy of a whole body, so a wrapper that changes its chunk leaves the next response whole", async () => {
+		const kept = encoder.encode("<p>kept</p>");
+		// Why in place: a wrapper that changes the chunk that it gets must not change the kept bytes.
+		const blanks = (chunk: unknown) => {
+			if (chunk instanceof Uint8Array) {
+				chunk.fill(0x20);
+			}
+		};
+		const wraps: Plugin = {
+			name: "wraps",
+			middleware: async (context, next) => {
+				const { outgoing }: NodeBindings = context.env;
+				if (outgoing instanceof ServerResponse && context.req.header("X-Wrap") != null) {
+					Object.assign(outgoing, {
+						write: (...args: unknown[]): unknown => {
+							blanks(args[0]);
+							return Reflect.apply(nodeWrite, outgoing, args);
+						},
+						end: (...args: unknown[]): unknown => {
+							blanks(args[0]);
+							return Reflect.apply(nodeEnd, outgoing, args);
+						},
+					});
+				}
+				await next();
+			},
+		};
+		const url = await listening(
+			async () => new Response(wholeBody(kept), { headers: { "Content-Type": "text/html" } }),
+			[wraps],
+		);
+
+		const wrapped = await fetch(url, { headers: { "X-Wrap": "1" } });
+		const next = await fetch(url);
+
+		expect([await wrapped.text(), await next.text()]).toStrictEqual([
+			" ".repeat(kept.byteLength),
+			"<p>kept</p>",
+		]);
 		expect(new TextDecoder().decode(kept)).toBe("<p>kept</p>");
 	});
 
