@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { buffer } from "node:stream/consumers";
-import { constants, gunzipSync } from "node:zlib";
+import { brotliDecompressSync, constants, gunzipSync } from "node:zlib";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { defaultPlugins } from "../core/create-server.js";
 import type { AppServer } from "../core/create-server.js";
@@ -103,29 +103,35 @@ function setsHeader(name: string, value: string): Plugin {
 }
 
 describe("the node response writer", () => {
-	it("sends a gzip page whose body has ended with its Content-Length", async () => {
-		const url = await listening(
-			async () =>
-				new Response(
-					new ReadableStream<Uint8Array>({
-						start(controller) {
-							controller.enqueue(encoder.encode(page.slice(0, 1500)));
-							controller.enqueue(encoder.encode(page.slice(1500)));
-							controller.close();
-						},
-					}),
-					{ headers: { "Content-Type": "text/html" } },
-				),
-		);
+	it.each([
+		{ encoding: "gzip", decode: gunzipSync },
+		{ encoding: "br", decode: brotliDecompressSync },
+	])(
+		"sends a $encoding page whose body has ended with its Content-Length",
+		async ({ encoding, decode }) => {
+			const url = await listening(
+				async () =>
+					new Response(
+						new ReadableStream<Uint8Array>({
+							start(controller) {
+								controller.enqueue(encoder.encode(page.slice(0, 1500)));
+								controller.enqueue(encoder.encode(page.slice(1500)));
+								controller.close();
+							},
+						}),
+						{ headers: { "Content-Type": "text/html" } },
+					),
+			);
 
-		const response = await get(url, { "Accept-Encoding": "gzip" });
-		const body = await bodyOf(response);
+			const response = await get(url, { "Accept-Encoding": encoding });
+			const body = await bodyOf(response);
 
-		expect(response.headers["content-encoding"]).toBe("gzip");
-		expect(response.headers["transfer-encoding"]).toBeUndefined();
-		expect(response.headers["content-length"]).toBe(String(body.byteLength));
-		expect(gunzipSync(body).toString()).toBe(page);
-	});
+			expect(response.headers["content-encoding"]).toBe(encoding);
+			expect(response.headers["transfer-encoding"]).toBeUndefined();
+			expect(response.headers["content-length"]).toBe(String(body.byteLength));
+			expect(decode(body).toString()).toBe(page);
+		},
+	);
 
 	it.each([
 		{ request: "GET /308", framing: ["content-length: 0"] },
