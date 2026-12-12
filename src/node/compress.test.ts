@@ -68,20 +68,26 @@ async function bytes(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
 }
 
 /**
- * Whether the first read of `stream` ends before the event loop turns. A zlib
- * stream gets its output from a thread of the pool, which takes a turn.
+ * Whether the first read of `stream` gives its chunk before the event loop
+ * turns. A zlib stream gets its output from a thread of the pool, which takes
+ * a turn. It rejects when the read gives no chunk.
  */
 async function readsInTurn(stream: ReadableStream<Uint8Array>): Promise<boolean> {
-	let read = false;
-	void (async () => {
-		await stream.getReader().read();
-		read = true;
+	let ticked = false;
+	const read = (async () => {
+		const { value } = await stream.getReader().read();
+		return { value, inTurn: !ticked };
 	})();
 	// Why a tick: Node.js runs it after the last microtask, and before the event loop turns.
 	await new Promise((resolve) => {
 		process.nextTick(resolve);
 	});
-	return read;
+	ticked = true;
+	const { value, inTurn } = await read;
+	if (value == null) {
+		throw new Error("The stream gave no chunk.");
+	}
+	return inTurn;
 }
 
 /** `size` random bytes, the same on each run. With `high`, each is from 0x80 to 0xff, so none matches ASCII text. */

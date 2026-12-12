@@ -21,8 +21,8 @@ class ZlibBody extends ReadableStream<Uint8Array> {
 	 * Whether the next chunk waits only on zlib, because the source gave the
 	 * bytes already. It stays set while a brotli stream holds the start of a
 	 * body, which ends when the source waits. It also stays set after a body
-	 * that the stream compressed in one synchronous call, whose read does not
-	 * wait at all.
+	 * that the stream compressed in one synchronous call, or failed to, whose
+	 * read does not wait at all.
 	 */
 	public busy = false;
 }
@@ -126,11 +126,12 @@ const DEFLATE_POOL: Pool = {
 };
 
 /**
- * The brotli quality of a response. Why 4: for HTML, its output is smaller
- * than gzip level 6, by 2% to 8% for a page up to 32 KiB. It takes about 0.03
- * ms more than gzip for a page of 4 KiB, the same time at 32 KiB, and less
- * time above. Why not 3: its output is larger than gzip for a page up to 32
- * KiB. The `compression` middleware of Express also uses 4.
+ * The brotli quality of a response. Why 4: for the HTML of the 4 live pages
+ * that we measured, its output is smaller than gzip level 6, by 2% to 8% for
+ * the first 4 KiB to 32 KiB. It takes about 0.03 ms more than gzip for 4 KiB,
+ * the same time at 32 KiB, and less time above. Why not 3: for those pages,
+ * its output is larger than gzip up to 32 KiB. The `compression` middleware of
+ * Express also uses 4.
  */
 const BROTLI_QUALITY = 4;
 
@@ -514,17 +515,25 @@ function zlibStream(source: ReadableStream<Uint8Array>, codec: Codec): ReadableS
 		});
 		return created;
 	};
-	/** Sends a body that ended within the hold, with no new zlib stream. */
+	/**
+	 * Sends a body that ended within the hold: in one synchronous zlib call, or
+	 * through a pooled zlib stream.
+	 */
 	const sendOnce = async (
 		body: ZlibBody,
 		controller: ReadableStreamDefaultController<Uint8Array>,
 		value: Uint8Array,
 	): Promise<void> => {
 		if (value.byteLength <= codec.syncMaxBytes) {
-			// Why `busy` stays set: the response writer reads it after this pull ends. It then takes
-			// the chunk and the end, which are queued, and sends them in one write with a
-			// `Content-Length`.
-			controller.enqueue(codec.sync(value));
+			// Why `busy` stays set, also after a failure: the response writer reads it after this
+			// pull ends. It then takes the chunk and the end, which are queued, and sends them in one
+			// write with a `Content-Length`. For a failure, it sends a 500 and not the head.
+			try {
+				controller.enqueue(codec.sync(value));
+			} catch (error) {
+				controller.error(error);
+				return;
+			}
 		} else {
 			const output = await codec.once(value, (each) => {
 				pooled = each;

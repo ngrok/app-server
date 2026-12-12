@@ -222,21 +222,28 @@ async function check(runtime: string): Promise<void> {
 			await (await fetch(new URL("/release", base))).text();
 		}
 
-		// Why twice: the second page of each encoding gets a pooled stream, which must give the same bytes.
-		for (const [encoding, decode] of [
-			["br", brotliDecompressSync],
-			["gzip", gunzipSync],
-		] as const) {
+		// Why two sizes: 200 rows take one synchronous zlib call, and 2,000 rows a pooled stream.
+		// Why twice: the second long page of each encoding gets a pooled stream, which must give the same bytes.
+		for (const { rows, encoding, decode } of [200, 2000].flatMap((each) => [
+			{ rows: each, encoding: "br", decode: brotliDecompressSync },
+			{ rows: each, encoding: "gzip", decode: gunzipSync },
+		])) {
 			const bodies: Buffer[] = [];
 			for (let index = 0; index < 2; index += 1) {
 				// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
-				const pooled = await request(new URL("/page", base).href, { "Accept-Encoding": encoding });
+				const pooled = await request(new URL(`/page?rows=${rows}`, base).href, {
+					"Accept-Encoding": encoding,
+				});
 				assert.equal(pooled.headers["content-encoding"], encoding);
 				// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
 				bodies.push(Buffer.concat(await pooled.toArray()));
 			}
-			assert.equal(decode(bodies[0] ?? Buffer.alloc(0)).toString(), "<p>page</p>".repeat(200));
-			assert.deepEqual(bodies[1], bodies[0], `a pooled ${encoding} stream gives the same bytes`);
+			assert.equal(decode(bodies[0] ?? Buffer.alloc(0)).toString(), "<p>page</p>".repeat(rows));
+			assert.deepEqual(
+				bodies[1],
+				bodies[0],
+				`the second ${encoding} page of ${rows} rows has the same bytes`,
+			);
 		}
 
 		const held = await request(new URL("/hold", base).href);

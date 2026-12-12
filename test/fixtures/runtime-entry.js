@@ -112,9 +112,12 @@ const routes = {
 		}, 0);
 		return new Response("thrown", { headers: { "Content-Type": "text/plain" } });
 	},
-	// A page of one chunk, which a pooled zlib stream compresses.
-	"/page": () =>
-		new Response("<p>page</p>".repeat(200), { headers: { "Content-Type": "text/html" } }),
+	// A page of one chunk, with `rows` rows of 11 bytes. A short page takes one synchronous zlib
+	// call, and a page over 12 KiB takes a pooled zlib stream.
+	"/page": (request) =>
+		new Response("<p>page</p>".repeat(Number(new URL(request.url).searchParams.get("rows"))), {
+			headers: { "Content-Type": "text/html" },
+		}),
 	"/upload": async (request) => new Response(String((await request.arrayBuffer()).byteLength)),
 	"/events": (request) =>
 		eventStream(
