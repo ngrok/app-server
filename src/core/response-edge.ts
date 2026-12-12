@@ -31,17 +31,16 @@ function valueOf(head: readonly string[], name: string): string | undefined {
 	return index === -1 ? undefined : head[index + 1];
 }
 
-/** Whether two flat header lists are the same. */
-function sameHead(first: readonly string[], second: readonly string[]): boolean {
-	if (first.length !== second.length) {
-		return false;
-	}
-	for (let index = 0; index < first.length; index += 1) {
-		if (first[index] !== second[index]) {
+/** Whether the headers that the listener got match the list from before the hooks. */
+function sameHead(base: readonly string[], live: Headers): boolean {
+	let index = 0;
+	for (const [name, value] of live) {
+		if (base[index] !== name || base[index + 1] !== value) {
 			return false;
 		}
+		index += 2;
 	}
-	return true;
+	return index === base.length;
 }
 
 /** `head` with the changes from `base` to `live`, two lists of the headers of the response before the hooks. */
@@ -138,8 +137,12 @@ export class ResponseEdge {
 		if (base == null || headers == null) {
 			return headers;
 		}
-		const live = headerList(response.headers);
-		return sameHead(base, live) ? headers : withChanges(headers, base, live);
+		const live = response.headers;
+		// Why one list: with no hooks, only the listener needs the headers, after each wrapper ran.
+		if (base === headers) {
+			return headerList(live);
+		}
+		return sameHead(base, live) ? headers : withChanges(headers, base, headerList(live));
 	}
 
 	/**
@@ -191,6 +194,8 @@ export class ResponseEdge {
 		for (const report of this.#reports) {
 			callReport(report, this.#sent);
 		}
+		// Why: a report can hold the request context. A late report reads only `#sent`.
+		this.#reports.length = 0;
 	}
 }
 
@@ -386,15 +391,17 @@ function finishFrom(
 	from: number,
 ): Promise<void> | undefined {
 	const { hooks, reports, edge } = finish;
-	const base = headerList(context.res.headers);
+	const base = from < 0 ? [] : headerList(context.res.headers);
 	// Why a copy with an edge: the edge compares the response that the listener gets with `base`.
-	const head = edge == null ? base : [...base];
-	const view = listView(head);
-	for (let index = from; index >= 0; index -= 1) {
-		try {
-			hooks[index]?.(view);
-		} catch (error) {
-			return finishAfterError(context, finish, { error, from: index - 1 });
+	const head = edge == null || from < 0 ? base : [...base];
+	if (from >= 0) {
+		const view = listView(head);
+		for (let index = from; index >= 0; index -= 1) {
+			try {
+				hooks[index]?.(view);
+			} catch (error) {
+				return finishAfterError(context, finish, { error, from: index - 1 });
+			}
 		}
 	}
 	if (edge != null) {
@@ -404,7 +411,7 @@ function finishFrom(
 		}
 		return undefined;
 	}
-	if (hooks.length === 0) {
+	if (from < 0) {
 		reportResponse(context, reports, undefined);
 		return undefined;
 	}
