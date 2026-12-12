@@ -13,6 +13,7 @@ import { requestId } from "../core/plugins/request-id.js";
 import { onResponseSent } from "../core/response-edge.js";
 import { streamingCompress } from "../core/plugins/streaming-compress.js";
 import type { FrameworkRuntime, Plugin } from "../core/types.js";
+import { wholeBody, wholeBytes } from "../core/whole-body.js";
 import { testServer } from "../test-server.js";
 import { tcp } from "./tcp.js";
 
@@ -589,6 +590,105 @@ describe("the node response writer", () => {
 			"http.status_code": 500,
 			"network.bytes_written": 0,
 		});
+	});
+
+	it("sends a whole body from its kept bytes, with its Content-Length and its byte count, and reads nothing from it", async () => {
+		const kept = encoder.encode(page);
+		const bodies: ReadableStream<Uint8Array>[] = [];
+		const { url, linesOf } = await serving({
+			render: async () => {
+				const body = wholeBody(kept);
+				bodies.push(body);
+				return new Response(body, { headers: { "Content-Type": "text/html" } });
+			},
+		});
+
+		const response = await get(url);
+		const sent = await bodyOf(response);
+
+		expect(response.headers["content-length"]).toBe(String(kept.byteLength));
+		expect(response.headers["transfer-encoding"]).toBeUndefined();
+		expect(sent.toString()).toBe(page);
+		// Why: a body that a reader read has no bytes for a writer.
+		expect(bodies.map((body) => wholeBytes(body))).toStrictEqual([kept]);
+
+		await vi.waitFor(() => {
+			expect(linesOf("request")).toHaveLength(1);
+		});
+
+		expect(linesOf("request")[0]?.attributes).toMatchObject({
+			"network.bytes_written": kept.byteLength,
+		});
+	});
+
+	it("sends each byte of a whole body that is larger than the socket takes in one write", async () => {
+		const kept = new Uint8Array(1024 * 1024).map((_, index) => index % 251);
+		const url = await listening(
+			async () =>
+				new Response(wholeBody(kept), { headers: { "Content-Type": "application/wasm" } }),
+		);
+
+		const response = await get(url);
+		const sent = await bodyOf(response);
+
+		expect(response.headers["content-length"]).toBe(String(kept.byteLength));
+		expect(sent.equals(kept)).toBe(true);
+	});
+
+	it("sends the bytes of the stage that changed a whole body, and leaves the kept bytes as they are", async () => {
+		const kept = encoder.encode("<p>kept</p>");
+		const shouts: Plugin = {
+			name: "shouts",
+			middleware: async (context, next) => {
+				await next();
+				const upper = new TransformStream<Uint8Array, Uint8Array>({
+					transform(chunk, controller) {
+						controller.enqueue(encoder.encode(new TextDecoder().decode(chunk).toUpperCase()));
+					},
+				});
+				context.res = new Response(context.res.body?.pipeThrough(upper), context.res);
+			},
+		};
+		const url = await listening(
+			async () => new Response(wholeBody(kept), { headers: { "Content-Type": "text/html" } }),
+			[shouts],
+		);
+
+		const first = await fetch(url);
+		const second = await fetch(url);
+
+		expect([await first.text(), await second.text()]).toStrictEqual(["<P>KEPT</P>", "<P>KEPT</P>"]);
+		expect(new TextDecoder().decode(kept)).toBe("<p>kept</p>");
+	});
+
+	it("answers 500 for a whole body that does not match its Content-Length", async () => {
+		const url = await listening(
+			async () =>
+				new Response(wholeBody(encoder.encode("0123456789")), {
+					headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+				}),
+			[],
+		);
+
+		const response = await fetch(url);
+
+		expect([response.status, await response.text()]).toStrictEqual([500, "Internal Server Error"]);
+	});
+
+	it("sends the headers of a whole body to a HEAD request, with no body", async () => {
+		const kept = encoder.encode(page);
+		const url = await listening(
+			async () => new Response(wholeBody(kept), { headers: { "Content-Type": "text/html" } }),
+			[],
+		);
+
+		const response = await fetch(url, { method: "HEAD" });
+
+		expect([
+			response.status,
+			response.headers.get("Content-Type"),
+			await response.text(),
+		]).toStrictEqual([200, "text/html", ""]);
 	});
 
 	it("logs a header hook that throws once on a page that it would gzip", async () => {

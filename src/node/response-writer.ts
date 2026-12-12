@@ -5,6 +5,7 @@ import type { ReadResult } from "../core/compression.js";
 import { headerIndex, headerList } from "../core/header-hook.js";
 import { ResponseEdge } from "../core/response-edge.js";
 import type { ListenerBindings } from "../core/types.js";
+import { wholeBytes } from "../core/whole-body.js";
 import type { NodeBindings } from "./dev-server.js";
 import { waitsForZlib } from "./compress.js";
 
@@ -154,21 +155,29 @@ function writeEmpty(status: number, outgoing: ServerResponse, head: string[]): v
 	outgoing.end();
 }
 
-/** Writes the head and the body of `response`, with `head` in place of its headers. */
+/**
+ * Writes the head and the body of `response`, with `head` in place of its
+ * headers. `source` is the reader of the body, or all of its bytes when the
+ * body is a `wholeBody` that no one read.
+ */
 async function writeBody(
 	response: Response,
-	reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+	source: ReadableStreamDefaultReader<Uint8Array> | Uint8Array | undefined,
 	{ outgoing, edge, head }: { outgoing: ServerResponse; edge: ResponseEdge; head: string[] },
 ): Promise<void> {
 	const { body, status } = response;
-	if (body == null || reader == null) {
+	if (body == null || source == null) {
 		writeEmpty(status, outgoing, head);
 		return;
 	}
 	if (headerIndex(head, "content-type") === -1) {
 		head.push("content-type", DEFAULT_CONTENT_TYPE);
 	}
-	const ahead = await readAhead(reader, body);
+	// Why no read for whole bytes: the head and the bytes then go out in the turn of the response.
+	const ahead: Ahead =
+		source instanceof Uint8Array
+			? { chunks: [source], size: source.byteLength, done: true, pending: undefined }
+			: await readAhead(source, body);
 	if (outgoing.destroyed) {
 		return;
 	}
@@ -203,7 +212,14 @@ async function writeBody(
 	if (!flowing) {
 		await drained(outgoing);
 	}
-	await pump(reader, ahead.pending ?? reader.read(), { outgoing, edge });
+	if (source instanceof Uint8Array) {
+		// Why after the drain: as for each large body, the response ends when the socket took it.
+		if (!outgoing.destroyed) {
+			outgoing.end();
+		}
+		return;
+	}
+	await pump(source, ahead.pending ?? source.read(), { outgoing, edge });
 }
 
 /**
@@ -212,6 +228,9 @@ async function writeBody(
  *
  * - A body that ends within two reads of the chunks that it has queued goes
  *   out with its `Content-Length`, in one socket write with the head.
+ * - A `wholeBody` that no stage read, such as a static file that the server
+ *   keeps in memory, goes out from the bytes that the server keeps, with no
+ *   copy and no read.
  * - When the first chunk is not ready, the head goes out at once, so an event
  *   stream opens at once. A stream of the host's gzip whose source gave bytes
  *   is the exception: zlib finishes it soon, so the head waits for it.
@@ -255,10 +274,11 @@ async function writeResponse(
 		reader?.cancel().catch(() => {});
 	});
 	try {
-		reader = body?.getReader();
+		const whole = body == null ? undefined : wholeBytes(body);
+		reader = whole == null ? body?.getReader() : undefined;
 		// Why strict: Node then throws for a body that is longer or shorter than its `Content-Length`.
 		outgoing.strictContentLength = true;
-		await writeBody(response, reader, { outgoing, edge, head });
+		await writeBody(response, whole ?? reader, { outgoing, edge, head });
 	} catch (error) {
 		reader?.cancel(error).catch(() => {});
 		edge.fail(error);
