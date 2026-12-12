@@ -710,6 +710,54 @@ describe("appServer", () => {
 		rmSync(directory, { recursive: true, force: true });
 	});
 
+	it.each([
+		{ wrote: true, cache: true },
+		{ wrote: false, cache: false },
+	])(
+		"writes the compile cache only for a server entry that this build wrote: %j",
+		async ({ wrote, cache }) => {
+			const directory = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-compile-cache-")));
+			onTestFinished(() => {
+				rmSync(directory, { recursive: true, force: true });
+			});
+			// Why an entry in each case: an earlier build can leave one, and a build of the client alone writes none.
+			mkdirSync(join(directory, "build/server"), { recursive: true });
+			writeFileSync(
+				join(directory, "build/server/package.json"),
+				JSON.stringify({ type: "module" }),
+			);
+			writeFileSync(join(directory, "build/server/app-server.js"), "export {};");
+			const config = {
+				root: directory,
+				build: { outDir: "build/client", assetsDir: "assets" },
+				environments: { ssr: { build: { outDir: "build/server" } } },
+				logger: createLogger("silent"),
+			};
+			const [main, postStep] = appServer({ framework: reactRouterAdapter() });
+
+			if (wrote) {
+				const writeBundle = main?.writeBundle;
+				await (typeof writeBundle === "object" ? writeBundle.handler : writeBundle)?.call(
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the environment.
+					{ environment: { name: "ssr", mode: "build", config } } as never,
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only `dir`.
+					{ dir: join(directory, "build/server") } as never,
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the file names.
+					{ "app-server.js": {} } as never,
+				);
+			}
+			const buildApp = postStep?.buildApp;
+			await (typeof buildApp === "object" ? buildApp.handler : buildApp)?.call(
+				// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only `config`.
+				{} as never,
+				// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only these fields of `config`.
+				{ config } as never,
+			);
+
+			expect(existsSync(join(directory, "build/server/.compile-cache"))).toBe(cache);
+		},
+	);
+
 	it("gives the host's `output` Vite's logger, so `logLevel` applies to what the host prints", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "app-server-vite-host-logger-"));
 		const logger = createLogger("silent");
