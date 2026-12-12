@@ -137,6 +137,12 @@ export type HostBuild = {
 	 */
 	copies?: (file: { path: string; assetsPath: string }) => readonly Encoding[];
 	/**
+	 * Whether the build writes the compile cache of Node.js when the app sets
+	 * no `compileCache` option. See the option of `appServer`.
+	 * @default true
+	 */
+	compileCache?: boolean;
+	/**
 	 * Writes the host's deploy output, such as Vercel's `.vercel/output`. It
 	 * runs one time, after the build and the prerender pass. When `appServer`
 	 * comes before the framework's plugin, the pass runs after the build. Then
@@ -216,14 +222,15 @@ export type AppServerOptions = {
 	 * Whether the build writes the compile cache of Node.js for the server
 	 * build, into `.compile-cache` next to the server entry, and the entry
 	 * reads it. A start of the server then compiles no module that is in the
-	 * cache. To write it, the build loads the server entry once in a new
-	 * Node.js process, so the module-level code of the app runs at build time.
-	 * Set `false` when that code must not run in the build.
+	 * cache. To write it, a new Node.js process compiles each module of the
+	 * server build. It runs none of them, so no code of the app runs in the
+	 * build.
 	 *
-	 * The cache is for the Node.js version and the CPU architecture of the
-	 * build. A server on another version or architecture, a build that moved
-	 * with no cache, and Bun and Deno compile each module as before.
-	 * @default true
+	 * The cache is for the Node.js version, the CPU architecture, and the V8
+	 * flags of the build. A server with another one, a build that moved with
+	 * no cache, and Bun and Deno compile each module as before, with no error.
+	 * @default `true` on the node host. `false` on the vercel host, where no
+	 * deploy showed yet that a function reads the cache.
 	 */
 	compileCache?: boolean;
 };
@@ -975,7 +982,8 @@ function filesInside(directory: string): string[] {
  */
 export function appServer(options: AppServerOptions = {}): Plugin[] {
 	const host = options.host ?? node();
-	const { clientErrorsPath, compileCache = true } = options;
+	const { clientErrorsPath } = options;
+	const compileCache = options.compileCache ?? host.compileCache ?? true;
 	if (clientErrorsPath != null) {
 		checkRequestPath({ plugin: "appServer", option: "clientErrorsPath", path: clientErrorsPath });
 		// Why: the browser resolves the path, such as `/a/../b` to `/b` and `//host/b` to another
@@ -994,6 +1002,12 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 		| { config: ResolvedConfig; framework: FrameworkBuild; appModule: string | undefined }
 		| undefined;
 	let clientBuild: ClientBuild | undefined;
+	/**
+	 * The server entry that this build wrote. Why a record, and not a file that
+	 * exists: an earlier build can leave an entry, and a build of the client
+	 * alone, or with `write: false`, writes none.
+	 */
+	let serverEntryFile: string | undefined;
 	/** The `CopyOptions` of the build of `config`: the types of the framework and the encodings of the host. */
 	const copyOptions = (config: ResolvedConfig): CopyOptions => ({
 		contentTypes: resolved?.framework.contentTypes,
@@ -1015,10 +1029,8 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				writeAllCopies(clientDirectory, copyOptions(builder.config));
 				buildLoggers.set(builder.config.root, builder.config.logger);
 				// Why before the output of the host: a host that copies the server build takes the cache too.
-				// Why only an entry that exists: a build can have no server, such as a build of the client alone.
-				const entryFile = join(outDir(builder.config, SERVER_ENVIRONMENT), SERVER_ENTRY_FILE);
-				if (compileCache && existsSync(entryFile)) {
-					writeCompileCache(entryFile, { logger: builder.config.logger });
+				if (compileCache && serverEntryFile != null) {
+					writeCompileCache(serverEntryFile, { logger: builder.config.logger });
 				}
 				host.output?.(hostOutput(builder.config));
 			},
@@ -1067,6 +1079,12 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			}
 		},
 		writeBundle(output, bundle) {
+			if (isServerBuild(this.environment) && SERVER_ENTRY_FILE in bundle) {
+				serverEntryFile = join(
+					output.dir ?? outDir(this.environment.config, SERVER_ENVIRONMENT),
+					SERVER_ENTRY_FILE,
+				);
+			}
 			if (this.environment.name === "client") {
 				const directory = output.dir ?? outDir(this.environment.config, "client");
 				const assetsDirectory = join(directory, this.environment.config.build.assetsDir);
