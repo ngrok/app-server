@@ -50,13 +50,16 @@ const HEADER = Buffer.from([31, 139, 8, 0, 0, 0, 0, 0, 0, 3]);
 const EMPTY_MEMBER = Buffer.concat([HEADER, Buffer.from([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])]);
 
 /**
- * Whether a small body takes one synchronous zlib call: only when the process
- * has one CPU, by its CPU set and its container limit. Why: a thread of the
- * pool then has no CPU of its own. So a zlib stream only adds the trip to the
- * thread, and its output comes back in a later turn of the event loop, after
- * each render that is ready. Why not with more CPUs: the thread compresses on
- * a CPU that the main thread does not use, and a busy server with 2 CPUs sent
- * 11% to 13% fewer pages each second with the synchronous call.
+ * Whether a small body takes one synchronous zlib call: only when the runtime
+ * gives the process one CPU. Node.js 26.15, Bun 1.4.5, and Deno 2.9.9 follow
+ * the CPU set of the process and its container limit. Bun 1.3.0 gives the
+ * CPUs of the machine, so the host there never takes the call. Why: a thread
+ * of the pool then has no CPU of its own. So a zlib stream only adds the trip
+ * to the thread, and its output comes back in a later turn of the event loop,
+ * after each render that is ready. Why not with more CPUs: the thread
+ * compresses on a CPU that the main thread does not use, and a busy server
+ * with 2 CPUs sent 11% to 13% fewer pages each second with the synchronous
+ * call.
  */
 const SYNC_SMALL_BODIES = availableParallelism() === 1;
 

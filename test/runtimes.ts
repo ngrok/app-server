@@ -150,6 +150,64 @@ function checkMissingBuild(runtime: string): void {
 	}
 }
 
+/**
+ * The pages of one chunk of the fixture, with each encoding. Why two sizes: with one CPU, 200 rows
+ * take one synchronous zlib call. 2,000 rows take a pooled stream on each machine. Why twice: the
+ * second long page of each encoding gets a pooled stream, which must give the same bytes.
+ */
+async function checkPages(base: string): Promise<void> {
+	for (const { rows, encoding, decode } of [200, 2000].flatMap((each) => [
+		{ rows: each, encoding: "br", decode: brotliDecompressSync },
+		{ rows: each, encoding: "gzip", decode: gunzipSync },
+	])) {
+		const bodies: Buffer[] = [];
+		for (let index = 0; index < 2; index += 1) {
+			// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
+			const page = await request(new URL(`/page?rows=${rows}`, base).href, {
+				"Accept-Encoding": encoding,
+			});
+			assert.equal(page.headers["content-encoding"], encoding);
+			// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
+			bodies.push(Buffer.concat(await page.toArray()));
+		}
+		assert.equal(decode(bodies[0] ?? Buffer.alloc(0)).toString(), "<p>page</p>".repeat(rows));
+		assert.deepEqual(
+			bodies[1],
+			bodies[0],
+			`the second ${encoding} page of ${rows} rows has the same bytes`,
+		);
+	}
+}
+
+/**
+ * The pages of one chunk from a server with one CPU, where the host compresses a small page in a
+ * synchronous zlib call. Why its own server: the machine of a CI run has more CPUs, so no other
+ * check runs that call. Only on Linux, where `taskset` gives the server one CPU.
+ */
+async function checkOneCpu(runtime: string): Promise<void> {
+	if (process.platform !== "linux") {
+		return;
+	}
+	// Why the first CPU of this process: a CI runner can have a CPU set with no CPU 0.
+	const cpu = /^Cpus_allowed_list:\s*(?<first>\d+)/mu.exec(
+		readFileSync("/proc/self/status", "utf8"),
+	)?.groups?.first;
+	assert.ok(cpu != null, "the process has a CPU set");
+	const { child, url } = startServer(runtime, serveArgs, { prefix: ["taskset", "-c", cpu] });
+	try {
+		const base = await url;
+		assert.equal(
+			await (await fetch(new URL("/cpus", base))).text(),
+			"1",
+			"the runtime gives a server with one CPU a count of 1",
+		);
+		await checkPages(base);
+		process.stdout.write(`ok ${runtime} one CPU\n`);
+	} finally {
+		child.kill("SIGKILL");
+	}
+}
+
 async function check(runtime: string): Promise<void> {
 	await checkPort(runtime);
 	checkMissingBuild(runtime);
@@ -222,30 +280,7 @@ async function check(runtime: string): Promise<void> {
 			await (await fetch(new URL("/release", base))).text();
 		}
 
-		// Why two sizes: with one CPU, 200 rows take one synchronous zlib call. 2,000 rows take a
-		// pooled stream on each machine.
-		// Why twice: the second long page of each encoding gets a pooled stream, which must give the same bytes.
-		for (const { rows, encoding, decode } of [200, 2000].flatMap((each) => [
-			{ rows: each, encoding: "br", decode: brotliDecompressSync },
-			{ rows: each, encoding: "gzip", decode: gunzipSync },
-		])) {
-			const bodies: Buffer[] = [];
-			for (let index = 0; index < 2; index += 1) {
-				// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
-				const pooled = await request(new URL(`/page?rows=${rows}`, base).href, {
-					"Accept-Encoding": encoding,
-				});
-				assert.equal(pooled.headers["content-encoding"], encoding);
-				// oxlint-disable-next-line no-await-in-loop -- the second request must find the stream of the first in the pool.
-				bodies.push(Buffer.concat(await pooled.toArray()));
-			}
-			assert.equal(decode(bodies[0] ?? Buffer.alloc(0)).toString(), "<p>page</p>".repeat(rows));
-			assert.deepEqual(
-				bodies[1],
-				bodies[0],
-				`the second ${encoding} page of ${rows} rows has the same bytes`,
-			);
-		}
+		await checkPages(base);
 
 		const held = await request(new URL("/hold", base).href);
 		await new Promise<void>((resolve) => {
@@ -1038,6 +1073,7 @@ buildFixtures();
 const selected = process.argv.slice(2);
 for (const runtime of selected.length > 0 ? selected : Object.keys(commands)) {
 	await check(runtime);
+	await checkOneCpu(runtime);
 	await checkCrash(runtime, {
 		path: "/reject",
 		origin: "unhandledRejection",

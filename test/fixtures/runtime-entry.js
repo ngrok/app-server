@@ -1,5 +1,6 @@
 // A server build entry for `test/runtimes.ts`: the built package with a stub framework, so the
 // same checks run on Node, Bun, and Deno.
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import {
 	createEntry,
@@ -112,6 +113,8 @@ const routes = {
 		}, 0);
 		return new Response("thrown", { headers: { "Content-Type": "text/plain" } });
 	},
+	// The CPUs that the runtime gives the process, which decide how the host compresses a small page.
+	"/cpus": () => new Response(String(availableParallelism())),
 	// A page of one chunk, with `rows` rows of 11 bytes. A page over 12 KiB takes a pooled zlib
 	// stream. A shorter page takes one synchronous zlib call when the process has one CPU.
 	"/page": (request) =>
