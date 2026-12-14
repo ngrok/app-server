@@ -406,9 +406,6 @@ function respond(body: ReadableStream<Uint8Array> | null, status: number, head: 
 	return response;
 }
 
-/** The HTML that the stages of each request add to its HTML pages, in the order of the stages. */
-const addedToPages = new WeakMap<Context<AppServerEnv>, string[]>();
-
 /**
  * Tells the static stages that a stage of the request adds `html` to each
  * HTML page, as the stage of a `documentHead` does. An HTML file then goes
@@ -416,22 +413,21 @@ const addedToPages = new WeakMap<Context<AppServerEnv>, string[]>();
  * page keeps a 304. Why not in `etagParts`: a file that is not HTML does not
  * get `html`, so its ETag must not change with it. Call it before `next()`.
  *
+ * Why on the context, not in a map of this module: an app can load two
+ * copies of the package, such as a plugin bundle with its own copy. The
+ * static stage of one copy must see the HTML from the other.
+ *
  * @example
  * addsToPages(context, '<meta name="build" content="1">');
  * await next();
  */
-export function addsToPages(context: Context<AppServerEnv>, html: string): void {
-	const added = addedToPages.get(context);
-	if (added == null) {
-		addedToPages.set(context, [html]);
-	} else {
-		added.push(html);
-	}
+export function addsToPages(context: Context<ServerEnv>, html: string): void {
+	context.set("addedToPages", [...(context.get("addedToPages") ?? []), html]);
 }
 
 /** Whether a stage of the request changes the bytes of each HTML page. */
-function changesPages(context: Context<AppServerEnv>): boolean {
-	return context.get("rewritesHtml") === true || addedToPages.has(context);
+function changesPages(context: Context<ServerEnv>): boolean {
+	return context.get("rewritesHtml") === true || context.get("addedToPages") != null;
 }
 
 /**
@@ -452,7 +448,7 @@ async function changedPage(
 	head.delete("etag");
 	head.delete("content-length");
 	if (context.get("rewritesHtml") !== true) {
-		const parts = [...(context.get("etagParts") ?? []), ...(addedToPages.get(context) ?? [])];
+		const parts = [...(context.get("etagParts") ?? []), ...(context.get("addedToPages") ?? [])];
 		const hash =
 			parts.length === 0 ? undefined : (keptPartsHash(parts) ?? (await partsHash(parts)));
 		const etag = fileEtag(file, hash, undefined);

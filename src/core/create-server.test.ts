@@ -2138,6 +2138,23 @@ describe("the pipeline", () => {
 		await expect(again("/about")).resolves.toBe(200);
 	});
 
+	it("gives a prerendered page an ETag with the HTML of a documentHead when its static stage comes from another copy of the package", async () => {
+		// Why: an app can load two copies, such as a plugin bundle with its own copy of the package.
+		vi.resetModules();
+		const other = await import("./plugins/static.js");
+		const etag = async (html: string) => {
+			const { request } = await testServer({
+				plugins: [{ name: "head", documentHead: () => html }, other.prerendered()],
+				clientDirectory,
+				prerenderedPaths: ["/about"],
+			});
+			return (await request("/about")).headers.get("ETag");
+		};
+
+		expect(other.prerendered).not.toBe(prerenderedPlugin);
+		await expect(etag('<meta name="one">')).resolves.not.toBe(await etag('<meta name="two">'));
+	});
+
 	it("gives a prerendered page that a later stage compresses no ETag, because its ETag has the HTML of a documentHead that the page does not get", async () => {
 		const head: Plugin = { name: "head", documentHead: () => "<meta>" };
 		const gzip = { "Accept-Encoding": "gzip" };

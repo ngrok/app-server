@@ -202,9 +202,10 @@ async function withHead({
 	next: Next;
 	head: HeadHtml;
 }): Promise<void> {
+	const server: Context<ServerEnv> = context;
 	// Why before `next()`: the static stages then send an HTML file as it is on disk, not its
 	// compressed copy, with an ETag that has the HTML. So a 304 never keeps a page with other HTML.
-	addsToPages(context, head.html);
+	addsToPages(server, head.html);
 	/** The headers for the bytes before the HTML, when the stage added the HTML. */
 	let stale: readonly string[] = [];
 	// Why a hook too: the hook of a later stage runs after the code below, and can set the length or
@@ -229,7 +230,6 @@ async function withHead({
 		return;
 	}
 	// Why the hooks: a header hook can set these headers, and it runs only where the response leaves.
-	const server: Context<ServerEnv> = context;
 	const hooks = bodyHooks(server);
 	const kept =
 		keepsBytes(response.headers) ||

@@ -344,6 +344,12 @@ export type ServerEnv = {
 		 * static stages add them to each file's ETag.
 		 */
 		etagParts?: readonly string[];
+		/**
+		 * The HTML that the stage of each `documentHead` adds to the HTML pages
+		 * of the request, in the order of the stages. The static stages add it
+		 * to the ETag of an HTML file, and not to the ETag of another file.
+		 */
+		addedToPages?: readonly string[];
 		/** The header hook of each stage that the request passed, in order. See {@link HeaderHook}. */
 		headerHooks?: HeaderHook[];
 		/** The reports of `onResponseSent` for the request. */
