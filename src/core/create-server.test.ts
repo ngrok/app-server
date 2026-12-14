@@ -25,6 +25,7 @@ import { requestId } from "./plugins/request-id.js";
 import { runtimeEnv } from "./plugins/runtime-env.js";
 import { contentSecurityPolicy, securityHeaders } from "./plugins/security-headers.js";
 import { assets, prerendered as prerenderedPlugin } from "./plugins/static.js";
+import { streamingCompress } from "./plugins/streaming-compress.js";
 import { trailingSlash } from "./plugins/trailing-slash.js";
 import { host } from "../node/index.js";
 import { tcp } from "../node/tcp.js";
@@ -2135,6 +2136,31 @@ describe("the pipeline", () => {
 
 		await expect(again("/assets/app-abc.js")).resolves.toBe(304);
 		await expect(again("/about")).resolves.toBe(200);
+	});
+
+	it("gives a prerendered page that a later stage compresses no ETag, because its ETag has the HTML of a documentHead that the page does not get", async () => {
+		const head: Plugin = { name: "head", documentHead: () => "<meta>" };
+		const gzip = { "Accept-Encoding": "gzip" };
+		const server = async (plugins: Plugin[]) =>
+			testServer({ plugins, clientDirectory, prerenderedPaths: ["/about"] });
+		const early = await server([head, streamingCompress(), prerenderedPlugin()]);
+		const late = await server([streamingCompress(), head, prerenderedPlugin()]);
+
+		const unchanged = await early.request("/about", { headers: gzip });
+		const changed = await late.request("/about", { headers: gzip });
+		const etag = changed.headers.get("ETag") ?? "";
+		const again = await late.request("/about", { headers: { ...gzip, "If-None-Match": etag } });
+
+		// Why no ETag: with it, the page without the HTML keeps a 304 after the plugin moves.
+		expect([
+			unchanged.headers.get("Content-Encoding"),
+			unchanged.headers.get("ETag"),
+		]).toStrictEqual(["gzip", null]);
+		expect([changed.headers.get("Content-Encoding"), etag === "", again.status]).toStrictEqual([
+			"gzip",
+			false,
+			304,
+		]);
 	});
 
 	it("gives a request with a documentHead and no answer the answer of the app's onError", async () => {

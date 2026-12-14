@@ -482,7 +482,8 @@ export type Plugin = {
 	 * server removes the `Content-Length` of a document that gets it. A
 	 * prerendered page keeps an ETag, which changes with the HTML, and its
 	 * 304. A rendered document loses its ETag. A response with a
-	 * `Content-Encoding` or a `Content-Range` does not change.
+	 * `Content-Encoding` or a `Content-Range` does not change, and a
+	 * prerendered page then loses its ETag.
 	 */
 	documentHead?: (document: { context: Context<AppServerEnv> }) => string | undefined;
 	/**

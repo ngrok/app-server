@@ -225,28 +225,35 @@ async function withHead({
 	}
 	const response = context.res;
 	// Why the type first: most responses are not HTML, and they then need one header read.
-	if (
-		!(response.headers.get("Content-Type")?.startsWith("text/html") ?? false) ||
-		keepsBytes(response.headers)
-	) {
+	if (!(response.headers.get("Content-Type")?.startsWith("text/html") ?? false)) {
 		return;
 	}
 	// Why the hooks: a header hook can set these headers, and it runs only where the response leaves.
 	const server: Context<ServerEnv> = context;
 	const hooks = bodyHooks(server);
-	if (hooks != null && keepsBytes(hookedView(hooks, headerList(response.headers)))) {
-		return;
+	const kept =
+		keepsBytes(response.headers) ||
+		(hooks != null && keepsBytes(hookedView(hooks, headerList(response.headers))));
+	const fromFile = context.get("staticDocument") != null;
+	if (kept) {
+		if (!fromFile) {
+			return;
+		}
+		// Why: the ETag of a file of the static stages has the HTML, and these bytes do not get it. So
+		// a 304 could keep the page without the HTML after the plugin moves to a later stage.
+		stale = ["ETag"];
+	} else {
+		if (response.body != null) {
+			replaceResponse(
+				context,
+				new Response(injectBeforeHeadEnd(response.body, head.bytes), response),
+			);
+		}
+		// Why for HEAD too: it gets the headers that GET gets. The HTML changes the length.
+		// Why not the ETag of a file of the static stages: it has the HTML. The ETag of a rendered
+		// document does not have it, so a 304 could keep other HTML.
+		stale = fromFile ? ["Content-Length"] : ["Content-Length", "ETag"];
 	}
-	if (response.body != null) {
-		replaceResponse(
-			context,
-			new Response(injectBeforeHeadEnd(response.body, head.bytes), response),
-		);
-	}
-	// Why for HEAD too: it gets the headers that GET gets. The HTML changes the length.
-	// Why not the ETag of a file of the static stages: it has the HTML. The ETag of a rendered
-	// document does not have it, so a 304 could keep other HTML.
-	stale = context.get("staticDocument") == null ? ["Content-Length", "ETag"] : ["Content-Length"];
 	// Why here too: an earlier stage, such as `streamingCompress`, reads the length after its `next()`.
 	const headers = writableHeaders(context);
 	for (const name of stale) {
