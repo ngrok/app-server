@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { serverEntrySource } from "./entry-source.js";
 import {
 	copyPackages,
 	findPackage,
@@ -304,6 +305,27 @@ describe("removeUntraced", () => {
 		});
 
 		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(true);
+	});
+
+	it("removes the files that the build cannot load when its entry turns on the compile cache", async () => {
+		const server = await prune("compile-cache", {
+			"entry.mjs": serverEntrySource({
+				framework: { serverModule: "p", runtimeModule: "p" },
+				host: { runtimeModule: "q" },
+				appModule: undefined,
+				clientDirectory: '"build/client"',
+				compileCache: true,
+			}),
+			"node_modules/@ngrok/app-server/package.json": JSON.stringify({
+				name: "@ngrok/app-server",
+				type: "module",
+				main: "index.js",
+			}),
+			"node_modules/@ngrok/app-server/index.js": "export {};",
+		});
+
+		expect(existsSync(join(server, "node_modules/q/index.js"))).toBe(true);
+		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(false);
 	});
 
 	it("keeps each file of a package whose root module reads its own directory", async () => {

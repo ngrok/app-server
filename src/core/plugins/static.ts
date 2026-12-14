@@ -33,7 +33,9 @@ export function answeredByDevServer(context: Context<AppServerEnv>): boolean {
  * Serves the hashed files under Vite's `build.assetsDir`, `/assets/` by
  * default, with a one-year immutable cache. The `appServer` Vite plugin
  * records the directory. A missing asset gets a plain 404 with
- * `Cache-Control: no-store`, not a rendered page. In development, the dev
+ * `Cache-Control: no-store`, not a rendered page. A data request of the
+ * framework with no file and no file extension, such as ebi's `/assets/_ebi`
+ * for a page at `/assets`, passes to the next stage. In development, the dev
  * server serves the source modules, the HMR client, and the CSS here instead,
  * so a development plugin list needs this plugin.
  *
@@ -60,7 +62,7 @@ export function assets(): Plugin {
 				};
 				return;
 			}
-			const { files, contentTypes, assetsPath } = info;
+			const { files, contentTypes, assetsPath, isDataRequest } = info;
 			stage = async (context, next) => {
 				const { method, path } = context.req;
 				if (!path.startsWith(assetsPath) || (method !== "GET" && method !== "HEAD")) {
@@ -68,6 +70,13 @@ export function assets(): Plugin {
 				}
 				const file = await findStaticFile(files, path);
 				if (file == null) {
+					// Why: a page at the bare assets path, such as `/assets`, can have its data URL under it.
+					// Why no file extension: each file of the build has one, so a path with one is a
+					// missing asset, also when the framework takes it as a data request, as React Router
+					// takes each `.data` path.
+					if (!path.slice(path.lastIndexOf("/")).includes(".") && isDataRequest(path)) {
+						return next();
+					}
 					// Why `no-store`: an old tab asks for the chunks of the build it runs, and a CDN must not keep the miss.
 					return context.text("Not Found", 404, { "Cache-Control": "no-store" });
 				}
