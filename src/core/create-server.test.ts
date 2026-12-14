@@ -250,21 +250,65 @@ describe("createServer", () => {
 		expect(prerendered.headers.get("Cache-Control")).not.toBe("private, no-cache");
 	});
 
-	it("logs the client address from X-Forwarded-For with trustedProxyHops", async () => {
-		const logged = async (trustedProxyHops: number, forwardedFor: string) => {
+	it.each([
+		[1, ["1.1.1.1, 2.2.2.2"], "2.2.2.2"],
+		[2, ["1.1.1.1, 2.2.2.2"], "1.1.1.1"],
+		[3, ["1.1.1.1, 2.2.2.2"], "1.1.1.1"],
+		[0, ["1.1.1.1, 2.2.2.2"], undefined],
+		[2, ["a, b", "c"], "b"],
+		[2, ["a,,b,"], "a"],
+		[1, ["a,\t b \t, ,"], "b"],
+		[1, [",,\t,"], undefined],
+		[1, [], undefined],
+		[2, ["[2001:db8::1]:443, ::1"], "[2001:db8::1]:443"],
+	] as const)(
+		"logs the client address with %i trusted hops and X-Forwarded-For %j",
+		async (trustedProxyHops, fields, expected) => {
 			const { request, lines } = await testServer({
 				plugins: [accessLog()],
 				options: { trustedProxyHops },
 			});
-			await (await request("/", { headers: { "X-Forwarded-For": forwardedFor } })).text();
-			return lines[0]?.attributes["network.client.ip"];
-		};
+			const headers = new Headers();
+			for (const field of fields) {
+				headers.append("X-Forwarded-For", field);
+			}
+			await (await request("/", { headers })).text();
 
-		await expect(logged(1, "1.1.1.1, 2.2.2.2")).resolves.toBe("2.2.2.2");
-		await expect(logged(2, "1.1.1.1, 2.2.2.2")).resolves.toBe("1.1.1.1");
-		await expect(logged(3, "1.1.1.1, 2.2.2.2")).resolves.toBe("1.1.1.1");
-		await expect(logged(0, "1.1.1.1, 2.2.2.2")).resolves.toBeUndefined();
-	});
+			expect(lines[0]?.attributes["network.client.ip"]).toBe(expected);
+		},
+	);
+
+	it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+		"counts nonempty addresses from the right in generated chains with %i trusted hops",
+		async (trustedProxyHops) => {
+			// Why a seed: each run checks the same mix of empty entries, spaces, and tabs.
+			let seed = 42 + trustedProxyHops;
+			const pick = (limit: number) => {
+				seed = (seed * 16807) % 2147483647;
+				return seed % limit;
+			};
+			const spaces = ["", " ", "\t", " \t "];
+			const app = createServer({ plugins: [], trustedProxyHops });
+			app.get("/", (context) => context.text(context.get("clientAddress") ?? ""));
+			for (let sample = 0; sample < 32; sample++) {
+				const chain = Array.from(
+					{ length: pick(20) },
+					(_, index) =>
+						`${spaces[pick(spaces.length)]}${pick(3) === 0 ? "" : String(index)}${spaces[pick(spaces.length)]}`,
+				).join(",");
+				const addresses = chain
+					.split(",")
+					.map((address) => address.trim())
+					.filter(Boolean);
+				const expected = addresses[Math.max(0, addresses.length - trustedProxyHops)] ?? "";
+				// oxlint-disable-next-line no-await-in-loop -- keep one request per hop count in flight.
+				const response = await app.request("/", { headers: { "X-Forwarded-For": chain } });
+
+				// oxlint-disable-next-line no-await-in-loop -- read the answer before the next chain.
+				await expect(response.text()).resolves.toBe(expected);
+			}
+		},
+	);
 
 	it("stops startup for a trustedProxyHops that is not a count", () => {
 		expect(() => createServer({ trustedProxyHops: Number.NaN })).toThrow(
