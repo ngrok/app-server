@@ -371,10 +371,11 @@ export type ResponseHeaders = {
  * A dev server middleware that sends its own response runs the hooks before
  * it sends the head.
  *
- * The static stages and `streamingCompress` also run the hooks on a view of
- * the headers, to read the `Cache-Control` that leaves. So a hook can run two
- * or three times for one request: each run must give the same headers and do
- * nothing else, such as log, count, or store a value. A view run can come
+ * The static stages, `streamingCompress`, and the stage of a `documentHead`
+ * also run the hooks on a view of the headers, to read the headers that
+ * leave. So a hook can run more than one time for one request: each run
+ * must give the same headers and do nothing else, such as log, count, or
+ * store a value. A view run can come
  * before the code that a stage runs after its `next()`, and a throw in it
  * changes nothing.
  */
