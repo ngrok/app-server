@@ -222,7 +222,8 @@ async function check(runtime: string): Promise<void> {
 			await (await fetch(new URL("/release", base))).text();
 		}
 
-		// Why two sizes: 200 rows take one synchronous zlib call, and 2,000 rows a pooled stream.
+		// Why two sizes: with one CPU, 200 rows take one synchronous zlib call. 2,000 rows take a
+		// pooled stream on each machine.
 		// Why twice: the second long page of each encoding gets a pooled stream, which must give the same bytes.
 		for (const { rows, encoding, decode } of [200, 2000].flatMap((each) => [
 			{ rows: each, encoding: "br", decode: brotliDecompressSync },

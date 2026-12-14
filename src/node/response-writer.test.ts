@@ -19,6 +19,12 @@ import { testServer } from "../test-server.js";
 import type { NodeBindings } from "./dev-server.js";
 import { tcp } from "./tcp.js";
 
+// Why 1 CPU: the host then compresses a small page in a synchronous call, and a long page on a thread.
+vi.mock(import("node:os"), async (importOriginal) => ({
+	...(await importOriginal()),
+	availableParallelism: () => 1,
+}));
+
 const encoder = new TextEncoder();
 // oxlint-disable-next-line typescript/unbound-method -- a wrapper calls them with the response as `this`.
 const { write: nodeWrite, end: nodeEnd } = ServerResponse.prototype;

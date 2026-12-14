@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import type { Transform } from "node:stream";
 import { setImmediate } from "node:timers";
 import type { ReadResult } from "../core/compression.js";
@@ -49,12 +50,20 @@ const HEADER = Buffer.from([31, 139, 8, 0, 0, 0, 0, 0, 0, 3]);
 const EMPTY_MEMBER = Buffer.concat([HEADER, Buffer.from([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])]);
 
 /**
- * The largest body of one chunk that gzip compresses in one synchronous call.
- * Why: the output of a zlib stream comes back from a thread of the pool in a
- * later turn of the event loop, after each render that is ready. With 50 open
- * connections, that added 30 ms to the median response time of a 7 KB page.
- * Why a limit: the call blocks the event loop, and zlib takes up to 0.1 ms
- * for 12 KiB of HTML.
+ * Whether a small body takes one synchronous zlib call: only when the process
+ * has one CPU, by its CPU set and its container limit. Why: a thread of the
+ * pool then has no CPU of its own. So a zlib stream only adds the trip to the
+ * thread, and its output comes back in a later turn of the event loop, after
+ * each render that is ready. Why not with more CPUs: the thread compresses on
+ * a CPU that the main thread does not use, and a busy server with 2 CPUs sent
+ * 11% to 13% fewer pages each second with the synchronous call.
+ */
+const SYNC_SMALL_BODIES = availableParallelism() === 1;
+
+/**
+ * The largest body of one chunk that gzip compresses in one synchronous call,
+ * when {@link SYNC_SMALL_BODIES} is set. Why a limit: the call blocks the
+ * event loop, and zlib takes up to 0.1 ms for 12 KiB of HTML.
  */
 const GZIP_SYNC_MAX_BYTES = 12 * 1024;
 
@@ -364,7 +373,7 @@ type Codec = {
 	onceMaxBytes: number;
 	/**
 	 * The output for a body up to `syncMaxBytes` that ended, from one zlib call
-	 * on this thread.
+	 * on this thread. Only a process with one CPU uses it.
 	 */
 	sync: (value: Uint8Array) => Buffer;
 	syncMaxBytes: number;
@@ -524,7 +533,7 @@ function zlibStream(source: ReadableStream<Uint8Array>, codec: Codec): ReadableS
 		controller: ReadableStreamDefaultController<Uint8Array>,
 		value: Uint8Array,
 	): Promise<void> => {
-		if (value.byteLength <= codec.syncMaxBytes) {
+		if (SYNC_SMALL_BODIES && value.byteLength <= codec.syncMaxBytes) {
 			// Why `busy` stays set, also after a failure: the response writer reads it after this
 			// pull ends. It then takes the chunk and the end, which are queued, and sends them in one
 			// write with a `Content-Length`. For a failure, it sends a 500 and not the head.
@@ -631,10 +640,11 @@ const GZIP: Codec = {
  * client holds back the source. When the source ends by the time zlib
  * finishes a chunk, that chunk and the gzip trailer go out as one.
  *
- * A body that ends with its first chunk, up to 12 KiB, takes one synchronous
- * zlib call, which blocks the event loop for up to about 0.1 ms. Up to 64
- * KiB, it takes a pooled raw deflate stream. Why: a new zlib stream costs more
- * main-thread time than zlib takes for a small page.
+ * A body that ends with its first chunk, up to 64 KiB, takes a pooled raw
+ * deflate stream. Why: a new zlib stream costs more main-thread time than
+ * zlib takes for a small page. When the process has one CPU, such a body up
+ * to 12 KiB takes one synchronous zlib call, which blocks the event loop for
+ * up to about 0.1 ms.
  *
  * @example
  * new Response(gzipStream(response.body), response);
@@ -665,8 +675,9 @@ const BROTLI: Codec = {
  *
  * It holds the start of a body to pick the window, as
  * {@link BROTLI_HOLD_BYTES} says. When the source waits for its next chunk
- * first, the stream sends what it holds with the 256 KiB window. A body that
- * ends within the hold, up to 8 KiB, takes one synchronous zlib call.
+ * first, the stream sends what it holds with the 256 KiB window. When the
+ * process has one CPU, a body that ends within the hold, up to 8 KiB, takes
+ * one synchronous zlib call.
  *
  * @example
  * new Response(brotliStream(response.body), response);

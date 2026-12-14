@@ -7,8 +7,17 @@ import {
 	gunzipSync,
 	gzipSync,
 } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { brotliStream, gzipStream, waitsForZlib } from "./compress.js";
+
+/** The CPUs of the process, as `compress.js` reads them when it loads. */
+const cpus = vi.hoisted(() => ({ count: 1 }));
+
+// Why 1: only a process with one CPU compresses a small page in a synchronous call.
+vi.mock(import("node:os"), async (importOriginal) => ({
+	...(await importOriginal()),
+	availableParallelism: () => cpus.count,
+}));
 
 const encoder = new TextEncoder();
 /** Why 16.8 KB: a page over 12 KiB takes a pooled zlib stream, not one synchronous call. */
@@ -249,6 +258,22 @@ describe("gzipStream", () => {
 
 			expect(after.equals(alone)).toBe(true);
 		}
+	});
+
+	it("sends a small page through a zlib stream when the process has 2 CPUs", async () => {
+		const small = page.subarray(0, 4096);
+		cpus.count = 2;
+		onTestFinished(() => {
+			cpus.count = 1;
+		});
+		vi.resetModules();
+		const streams = await import("./compress.js");
+
+		await expect(readsInTurn(streams.gzipStream(queued(small)))).resolves.toBe(false);
+		await expect(readsInTurn(streams.brotliStream(queued(small)))).resolves.toBe(false);
+		expect(gunzipSync(await bytes(streams.gzipStream(queued(small))))).toStrictEqual(
+			Buffer.from(small),
+		);
 	});
 
 	it("sends a page up to 12 KiB before the event loop turns, with the bytes of gzip level 6", async () => {
