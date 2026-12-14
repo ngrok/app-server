@@ -278,9 +278,9 @@ function reportedBody(
  * a stream around the body.
  *
  * @example
- * middleware: async (c, next) => {
+ * middleware: async (context, next) => {
  * 	await next();
- * 	onResponseSent(c, ({ status, bytes }) => c.get("logger").info("sent", { status, bytes }));
+ * 	onResponseSent(context, ({ status, bytes }) => context.get("logger").info("sent", { status, bytes }));
  * },
  */
 export function onResponseSent(
@@ -324,7 +324,7 @@ async function useErrorResponse(
 	error: unknown,
 ): Promise<void> {
 	const { body } = context.res;
-	// Why clear first: Hono's `c.text` copies each header of the response that the context holds.
+	// Why clear first: Hono's `context.text` copies each header of the response that the context holds.
 	context.res = undefined;
 	context.res = await fail(error, context);
 	void body?.cancel().catch(ignore);
@@ -446,7 +446,7 @@ function finishFrom(
  *
  * @example
  * await next();
- * await finishResponse(context, { hooks, reports, edge, fail: (error, c) => onError(error, c) });
+ * await finishResponse(context, { hooks, reports, edge, fail: onError });
  */
 export function finishResponse(
 	context: Context<AppServerEnv>,

@@ -169,7 +169,7 @@ export type SentResponse = {
 	status: number;
 	/**
 	 * The headers that went out with `status`, after each header hook. Read
-	 * them here, not from `c.res`, which can lack the changes of the hooks: on
+	 * them here, not from `context.res`, which can lack the changes of the hooks: on
 	 * Node.js and Vercel the hooks change the list that the listener writes,
 	 * and Bun empties the headers of a response that it sent.
 	 */
@@ -443,7 +443,7 @@ export type SetupInfo = {
  * @example
  * const livez: Plugin = {
  * 	name: "livez",
- * 	middleware: async (c, next) => (c.req.path === "/livez" ? c.text("ok") : next()),
+ * 	middleware: async (context, next) => (context.req.path === "/livez" ? context.text("ok") : next()),
  * };
  */
 export type Plugin = {

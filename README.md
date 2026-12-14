@@ -323,9 +323,9 @@ import type { Plugin } from "@ngrok/app-server";
 
 const frameOptions: Plugin = {
 	name: "frame-options",
-	middleware: async (c, next) =>
+	middleware: async (context, next) =>
 		withHeaderHook({
-			context: c,
+			context,
 			next,
 			hook: (response) => {
 				response.set("X-Frame-Options", "DENY");
@@ -376,9 +376,9 @@ A plugin that changes a response with a value it reads at run time, as `buildId`
 const version: Plugin = {
 	name: "version",
 	etagPart: () => process.env.APP_VERSION,
-	middleware: async (c, next) =>
+	middleware: async (context, next) =>
 		withHeaderHook({
-			context: c,
+			context,
 			next,
 			hook: (response) => {
 				response.set("X-App-Version", process.env.APP_VERSION ?? "dev");
@@ -403,11 +403,11 @@ const reviewTools: Plugin = {
 
 A document that gets the HTML goes out with no `Content-Length`. A prerendered page goes out as its file on disk, not its compressed copy. It keeps its ETag and its 304: the ETag has the HTML, so it changes when the HTML does. A rendered document loses its ETag. A response with a `Content-Encoding` or a `Content-Range` does not change. With `contentSecurityPolicy`, a prerendered page trusts `'self'` and hashes, not the nonce, so a `<script>` of another host runs only in a rendered document.
 
-A `beforeStatic` plugin that changes the bytes of an HTML page in another way, in its own middleware, calls `c.set("rewritesHtml", true)` before its `next()`. The static stages then send the HTML file as it is on disk, not its compressed copy, and with no `Content-Length`, because the plugin changes the length. Without it, a client that accepts gzip or brotli gets the copy, with a `Content-Encoding` that the plugin must not change.
+A `beforeStatic` plugin that changes the bytes of an HTML page in another way, in its own middleware, calls `context.set("rewritesHtml", true)` before its `next()`. The static stages then send the HTML file as it is on disk, not its compressed copy, and with no `Content-Length`, because the plugin changes the length. Without it, a client that accepts gzip or brotli gets the copy, with a `Content-Encoding` that the plugin must not change.
 
-The page also goes out with no ETag, and an `If-None-Match` gets the full page. Why: the server does not know which values the change depends on, so a 304 could keep a page that the plugin made with an old value. An `etagPart` of the plugin does not give the ETag back, because `rewritesHtml` does not say that the `etagPart` has each of these values. A page that a `documentHead` changes keeps its ETag and its 304, because the server puts the HTML in the ETag. A response of the framework that sets its own `Content-Length` keeps it when the plugin replaces `c.res`, because Hono copies each header of the old response. The plugin deletes that header in a header hook.
+The page also goes out with no ETag, and an `If-None-Match` gets the full page. Why: the server does not know which values the change depends on, so a 304 could keep a page that the plugin made with an old value. An `etagPart` of the plugin does not give the ETag back, because `rewritesHtml` does not say that the `etagPart` has each of these values. A page that a `documentHead` changes keeps its ETag and its 304, because the server puts the HTML in the ETag. A response of the framework that sets its own `Content-Length` keeps it when the plugin replaces `context.res`, because Hono copies each header of the old response. The plugin deletes that header in a header hook.
 
-A plugin can keep its own value on the Hono context, such as the ID of the user. For TypeScript, declare the value one time, in a module such as `server.ts`. `c.set("userId", …)` and `c.get("userId")` then type-check in each plugin, each route, and each option callback. The declaration needs the one copy of Hono of [Install](#install).
+A plugin can keep its own value on the Hono context, such as the ID of the user. For TypeScript, declare the value one time, in a module such as `server.ts`. `context.set("userId", …)` and `context.get("userId")` then type-check in each plugin, each route, and each option callback. The declaration needs the one copy of Hono of [Install](#install).
 
 ```ts
 // server.ts
@@ -435,15 +435,15 @@ import type { Plugin } from "@ngrok/app-server";
 
 const auth: Plugin = {
 	name: "auth",
-	middleware: async (c, next) => {
-		if (!c.req.path.toLowerCase().startsWith("/app")) {
+	middleware: async (context, next) => {
+		if (!context.req.path.toLowerCase().startsWith("/app")) {
 			return next();
 		}
-		if (!(await hasSession(c.req.raw))) {
-			return c.redirect("/login", 302);
+		if (!(await hasSession(context.req.raw))) {
+			return context.redirect("/login", 302);
 		}
 		await withHeaderHook({
-			context: c,
+			context,
 			next,
 			hook: (response) => {
 				response.set("Cache-Control", "private, no-cache");
@@ -644,9 +644,9 @@ import { proxy } from "hono/proxy";
 const app = createServer({
 	plugins: defaultPlugins({ buildId: { paths: (path) => path.startsWith("/api/") } }),
 });
-app.all("/api/*", (c) => {
-	const { pathname, search } = new URL(c.req.url);
-	return proxy(`${process.env.API_URL}${pathname}${search}`, c.req.raw);
+app.all("/api/*", (context) => {
+	const { pathname, search } = new URL(context.req.url);
+	return proxy(`${process.env.API_URL}${pathname}${search}`, context.req.raw);
 });
 export default app;
 ```
@@ -1196,7 +1196,7 @@ defaultPlugins({
 });
 ```
 
-`userId` stands for a value that a plugin of the app sets with `c.set("userId", …)`. For its type, see the `ContextVariableMap` declaration in [The pipeline](#the-pipeline).
+`userId` stands for a value that a plugin of the app sets with `context.set("userId", …)`. For its type, see the `ContextVariableMap` declaration in [The pipeline](#the-pipeline).
 
 `accessLog()` writes one `request` line for each response, with the level `info`, or `error` for a 5xx. A 5xx whose client left before the app answered logs as `499` at `info`. The line has `http.url`, `http.status_code`, `http.useragent`, `http.referer`, `network.client.ip`, `network.bytes_written`, and `duration`. It has `http.route` for a route that the framework matched, and `http.aborted: true` for a body that stopped before its end: the client left, the body failed, or the server closed the connection.
 
@@ -1362,7 +1362,7 @@ A framework adapter or a host adapter is two small objects. A third-party adapte
 - `HostBuild` (from `@ngrok/app-server/vite`): the module of the run side, and an optional `output` that writes the host's deploy output, such as `.vercel/output`. `output` must be sync, because Vite does not wait for it. It runs one time, after the build and the prerender pass. If `appServer` comes before the framework's plugin, `output` runs after the build and again after the pass, so it must be safe to run two times. `output` gets the paths of the build, the URL path of Vite's `build.assetsDir`, and the logger of the Vite build. The server entry is `app-server.js` in the server build on each host. A host that needs another file writes it in `output`, as `vercel()` does. An optional `copies` gives the encodings of the compressed copies that the host reads for a file of the client build, and the build writes no other copy of that file. With no `copies`, the build writes the gzip and the brotli copy.
 - `HostRuntime` (from `@ngrok/app-server`): the client build's files, the default listeners (a serverless host has none), request storage for `requestContext()` that holds one `RequestScope` for each request, gzip and brotli streams, a log writer, and a lifecycle for a long-lived process. A host with listeners must give a lifecycle. Without it, a stop signal ends the process with no drain and no `onShutdown`. The run-side module exports `host`. The optional `logWriter` gets each line of `jsonSink()` and each text line of development. Its `write(line)` can keep a line, such as until the end of the turn of the event loop, and its `flush()` writes the kept lines at once. Without a `logWriter`, `console.log` writes each line, so the core needs no Node.js global. A host that the platform can freeze after a response calls the `flush` of its log writer after the response closes, before its handler returns. If the writer uses `process.stdout`, the host then waits until `process.stdout.writableLength` is 0, because a full pipe keeps the end of a write in a queue. `files(...).stat(path)` gives `{ kind: "file", size, mtimeMs }` for a file, `{ kind: "directory" }` for a directory, and `undefined` when nothing is at the path. `files(...).open(path, { range })` must honor `range`, because the static stages send those bytes in a 206. An optional `files(...).snapshot()` lists the client build once. The node host makes the list with at most 64 file system calls in flight. For a client build of 10,000 prerendered pages (71,004 files and directories), the list takes about 0.5 s and about 92 MiB of memory at its peak, on an Apple M3 Max. The production server calls it at start, answers each lookup from that list, and keeps each file up to 256 KiB in memory after the first read, up to 32 MiB in all. On Node.js, the listener writes a file that is in memory to the socket from that memory, so a request for it costs no copy of the file and no read of a stream. A stage that reads or changes the body gets its own copy of the bytes, and so does each other runtime. The `.<file>.gz` and `.<file>.br` copies count in that limit. A client that accepts brotli reads only the `.br` copies, so the copies make the memory that a site needs smaller. If clients read each file in all three forms, a large site can need more than 32 MiB. Then the files that the server reads last stream from disk. Restart the server after you change the client build. A file that you remove while it runs gets a 500, unless it is in memory.
 - `waitUntil`: a binding of a host that can stop the process after the response, such as the vercel handler. The server gives it the promise of work that runs after the answer, such as the `errors()` sink for a server error, and the host keeps the process until the promise settles.
-- `ResponseEdge` (from `@ngrok/app-server`): for a listener that writes each response itself. The listener makes one for each request and gives it as the `edge` binding. The server runs the header hooks on a list of the headers and keeps the list in the edge, so it copies no response for them. The listener writes `edge.headersFor(response)` in place of the headers of the response, adds each body byte to `edge.bytes`, gives an error that stops the response to `edge.fail`, and calls `edge.close({ status, aborted, head })` once, with the status and the header list that it sent, and with whether the body stopped before its end. The access log takes its line from that report. Only the first request that gets an edge uses it: a request that the app sends through itself again with `c.env` changes its own response. The node host's listener on Node.js and the vercel handler give one. Without it, as on Bun and Deno, the server makes one new response with the headers after the hooks and a body that counts its bytes.
+- `ResponseEdge` (from `@ngrok/app-server`): for a listener that writes each response itself. The listener makes one for each request and gives it as the `edge` binding. The server runs the header hooks on a list of the headers and keeps the list in the edge, so it copies no response for them. The listener writes `edge.headersFor(response)` in place of the headers of the response, adds each body byte to `edge.bytes`, gives an error that stops the response to `edge.fail`, and calls `edge.close({ status, aborted, head })` once, with the status and the header list that it sent, and with whether the body stopped before its end. The access log takes its line from that report. Only the first request that gets an edge uses it: a request that the app sends through itself again with `context.env` changes its own response. The node host's listener on Node.js and the vercel handler give one. Without it, as on Bun and Deno, the server makes one new response with the headers after the hooks and a body that counts its bytes.
 
 `createEntry` (from `@ngrok/app-server`) joins the app with the two run sides. The server entry that `appServer` generates calls it, and a build with no Vite plugin can call it too. `serverModule` stands for the framework's server module:
 

@@ -433,7 +433,7 @@ export function withForwardedProto(request: Request): Request {
  * @example
  * // server.ts
  * const app = createServer({ logger: slogSink, plugins: defaultPlugins({ env }) });
- * app.get("/api/status", (c) => c.json({ ok: true }));
+ * app.get("/api/status", (context) => context.json({ ok: true }));
  * export default app;
  */
 export function createServer({
@@ -555,7 +555,7 @@ export function createServer({
 		context.set("headerHooks", hooks);
 		context.set("sentReports", reports);
 		const given = context.env?.edge;
-		// Why claim before the stages: a request that the app sends through itself again with `c.env`
+		// Why claim before the stages: a request that the app sends through itself again with `context.env`
 		// gets the same edge, and must change its own response.
 		const edge = given?.claim(requestLog) === true ? given : undefined;
 		const scope: RequestScope = { context, values: undefined };

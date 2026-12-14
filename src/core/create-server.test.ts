@@ -454,7 +454,7 @@ describe("createServer", () => {
 
 	it("answers a request that comes with no bindings, such as from `app.request`", async () => {
 		const app = createServer({ plugins: defaultPlugins(), logger: { log: () => {} } });
-		app.get("/api/status", (c) => c.json({ ok: true }));
+		app.get("/api/status", (context) => context.json({ ok: true }));
 
 		const response = await app.request("/api/status", { headers: { "X-Request-Id": "abc-123" } });
 
@@ -1190,7 +1190,8 @@ describe("defaultPlugins", () => {
 	it("gives the app's beforeStatic plugins the CSP nonce, and adds the headers to their responses", async () => {
 		const login: Plugin = {
 			name: "login",
-			middleware: async (c) => c.html(`<script nonce="${c.get("cspNonce") ?? ""}"></script>`, 401),
+			middleware: async (context) =>
+				context.html(`<script nonce="${context.get("cspNonce") ?? ""}"></script>`, 401),
 		};
 		const { request } = await testServer({
 			plugins: defaultPlugins({
@@ -1380,7 +1381,7 @@ describe("the pipeline", () => {
 
 	/**
 	 * A server with `requestId()`, `accessLog()`, and a plugin that records what
-	 * it sees after its `next()`: the status, and the message of `c.error`. The
+	 * it sees after its `next()`: the status, and the message of `context.error`. The
 	 * `plugins` come after them.
 	 */
 	async function pipeline({ plugins = [], ...rest }: Stages = {}) {
