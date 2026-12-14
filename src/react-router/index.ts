@@ -163,6 +163,9 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 		isDataRequest: (path) => path.endsWith(".data") || path === manifestPath,
 		contentTypes: CONTENT_TYPES,
 		fetch: async (request, context) => {
+			// Why now: a sub-app with its own `errors()` puts back the parent's reporter when it returns,
+			// and a loader can fail after that, such as after a route middleware answered with a 504.
+			const reportError = context.get("reportFrameworkError");
 			const routerContext = new RouterContextProvider();
 			routerContext.set(appServerContext, requestContextValues(context));
 			routerContext.set(honoContext, context);
@@ -179,7 +182,7 @@ export function runtime(build: unknown, { mode }: { mode: Mode }): FrameworkRunt
 					return;
 				}
 				caught.report = (error) => {
-					context.get("reportFrameworkError")?.(error);
+					reportError?.(error);
 				};
 				for (const error of caught.errors.splice(0)) {
 					caught.report(error);

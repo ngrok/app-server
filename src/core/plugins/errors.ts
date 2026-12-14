@@ -426,9 +426,6 @@ export function errors({
 	): void => {
 		const sinkContext = { request: context.req.raw };
 		const events = thrown
-			// Why: an error with a 4xx status, such as the `HTTPException` of `bodyLimit` that a
-			// framework caught, is an answer to the client, even when the framework answered 500.
-			.filter(({ error }) => !(Number(Reflect.get(error, "status")) < 500))
 			.map(({ error, source }): AppErrorEvent => ({
 				side: "server",
 				source,
@@ -483,14 +480,22 @@ export function errors({
 			reportError(error);
 			outer?.(error);
 		});
-		await next();
-		// Why: a later report of the parent, such as of a fallback page, is not an error of the sub-app.
-		// A body of the sub-app keeps the reporter that it read.
-		if (outer != null) {
+		try {
+			await next();
+		} finally {
+			// Why also with no reporter before: a later report of the parent, such as of a fallback page,
+			// is not an error of the sub-app. A body of the sub-app keeps the reporter that it read.
 			context.set("reportFrameworkError", outer);
 		}
-		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure.
-		if (context.error != null && context.res.status >= 500 && !context.req.raw.signal.aborted) {
+		// Why the status: a 4xx, such as a thrown `HTTPException`, is not a server failure. Why the
+		// error's own status too: an error with a 4xx status that the app's `onError` answered with a
+		// 500 is an answer to the client. A framework error has its own check in `reportError`.
+		if (
+			context.error != null &&
+			context.res.status >= 500 &&
+			!context.req.raw.signal.aborted &&
+			!(Number(Reflect.get(context.error, "status")) < 500)
+		) {
 			report(context, [{ error: context.error, source: "pipeline" }]);
 		}
 	};

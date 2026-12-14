@@ -1,3 +1,4 @@
+import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { data, RouterContextProvider } from "react-router";
 import type { HandleDocumentRequestFunction, ServerBuild } from "react-router";
@@ -6,6 +7,7 @@ import { accessLog } from "../core/plugins/access-log.js";
 import { errors } from "../core/plugins/errors.js";
 import type { AppErrorEvent } from "../core/plugins/errors.js";
 import { requestId } from "../core/plugins/request-id.js";
+import type { AppServerEnv } from "../core/types.js";
 import { appServerContext, runtime } from "./index.js";
 import { reactRouterAdapter } from "./vite.js";
 import { testServer } from "../test-server.js";
@@ -299,6 +301,71 @@ describe("runtime", () => {
 
 		expect(response.status).toBe(504);
 		expect(events.map((event) => event.message)).toStrictEqual(["db timed out"]);
+	});
+
+	it("gives a sub-app's sink and the parent's sink a loader error that comes after the sub-app answered", async () => {
+		const gate = Promise.withResolvers<undefined>();
+		const handled = Promise.withResolvers<unknown>();
+		const build = documentBuild();
+		build.entry.module.handleError = (error) => {
+			handled.resolve(error);
+		};
+		let loading: Promise<unknown> | undefined;
+		build.routes.slow = {
+			id: "slow",
+			parentId: "root",
+			path: "inner/slow",
+			module: {
+				default: () => null,
+				// Why: a timeout middleware answers before the loader ends, so the sub-app returns first.
+				middleware: [
+					async (_args, next) => {
+						loading = next();
+						return new Response("timeout", { status: 504 });
+					},
+				],
+				loader: async () => {
+					await gate.promise;
+					throw new Error("db timed out");
+				},
+			},
+		};
+		const parent: AppErrorEvent[] = [];
+		const child: AppErrorEvent[] = [];
+		const framework = runtime(build, { mode: "production" });
+		const inner = new Hono<AppServerEnv>();
+		inner.use(async (context, next) =>
+			errors({
+				sink: (event) => {
+					child.push(event);
+				},
+			}).middleware?.(context, next),
+		);
+		inner.all("*", async (context) => framework.fetch(context.req.raw, context));
+		const { request } = await testServer({
+			plugins: [
+				errors({
+					sink: (event) => {
+						parent.push(event);
+					},
+				}),
+			],
+			routes: (app) => {
+				app.route("/inner", inner);
+			},
+		});
+
+		const response = await request("/inner/slow.data");
+		await response.text();
+		gate.resolve(undefined);
+		await handled.promise;
+		await loading?.catch(() => undefined);
+
+		expect(response.status).toBe(504);
+		expect([child, parent].map((events) => events.map((event) => event.message))).toStrictEqual([
+			["db timed out"],
+			["db timed out"],
+		]);
 	});
 
 	it("gives the client the build's route manifest, so the route pattern middleware adds no client request", async () => {

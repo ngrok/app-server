@@ -171,6 +171,33 @@ describe.each(transports)("requestContext on $transport", ({ serve, clientAddres
 		expect(seen).toStrictEqual([["/a", ids.get("/a"), "/a"]]);
 	});
 
+	it("runs the errors() sink with the stores of a later stage for a report from the same request", async () => {
+		const seen: (string | undefined)[] = [];
+		const tenant = new AsyncLocalStorage<string>();
+		const { request } = await serve({
+			plugins: [
+				errors({
+					sink: () => {
+						seen.push(tenant.getStore());
+					},
+				}),
+				// Why after errors(): a tenant store that `beforeStatic` sets runs after the plugin.
+				{
+					name: "tenant",
+					middleware: async (_context, next) => tenant.run("acme", next),
+				},
+			],
+			render: async (_incoming, hono) => {
+				hono.get("reportFrameworkError")?.(new Error("db down"));
+				return new Response("rendered");
+			},
+		});
+
+		await (await request("/a")).text();
+
+		expect(seen).toStrictEqual(["acme"]);
+	});
+
 	it("gives the values of the request while its body streams, and after its response ends", async () => {
 		const lines: LogLine[] = [];
 		const firstChunkRead = Promise.withResolvers<undefined>();

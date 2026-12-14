@@ -590,6 +590,15 @@ describe("errors on the server", () => {
 	});
 
 	it("gives the sink each error that the framework reports, on a 200 and after the answer starts, and none after the client left", async () => {
+		// Why: a value whose string conversion and `Symbol.toStringTag` both throw.
+		const unprintable = {
+			toString: () => {
+				throw new Error("no text");
+			},
+			get [Symbol.toStringTag](): string {
+				throw new Error("no tag");
+			},
+		};
 		const { events, sink } = recordingSink();
 		const { request } = await testServer({
 			plugins: [errors({ sink })],
@@ -608,6 +617,12 @@ describe("errors on the server", () => {
 				// Why: a `status` that is no 4xx number, and a value with no string conversion, still fail.
 				reportError?.({ status: 0 });
 				reportError?.(Object.assign(Object.create(null), { status: Symbol("offline") }));
+				// Why `Error`s too: a 422 answers the client, and a `status` that is no 4xx number fails.
+				reportError?.(Object.assign(new Error("invalid name"), { status: 422 }));
+				reportError?.(Object.assign(new Error("zero status"), { status: 0 }));
+				reportError?.(Object.assign(new Error("text status"), { status: "429" }));
+				reportError?.(Object.assign(new Error("symbol status"), { status: Symbol("offline") }));
+				reportError?.(unprintable);
 				// Why two: a root loader and a child loader can fail in one request.
 				reportError?.(new Error(`root failed at ${pathname}`));
 				reportError?.(new Error(`child failed at ${pathname}`));
@@ -630,6 +645,7 @@ describe("errors on the server", () => {
 		left.abort();
 
 		const odd = "A non-Error value was thrown: [object Object]";
+		const opaque = "A non-Error value was thrown: a value with no string form";
 
 		const page = await request("/dash");
 		const before = events.map(({ message }) => message);
@@ -637,10 +653,24 @@ describe("errors on the server", () => {
 		await (await request("/gone", { signal: left.signal })).text().catch(() => "");
 
 		expect([page.status, text]).toStrictEqual([200, "shell"]);
-		expect(before).toStrictEqual([odd, odd, "root failed at /dash", "child failed at /dash"]);
+		expect(before).toStrictEqual([
+			odd,
+			odd,
+			"zero status",
+			"text status",
+			"symbol status",
+			opaque,
+			"root failed at /dash",
+			"child failed at /dash",
+		]);
+		expect(events[5]?.side === "server" && events[5].error.cause).toBe(unprintable);
 		expect(events.map(({ side, source, message }) => ({ side, source, message }))).toStrictEqual([
 			{ side: "server", source: "framework", message: odd },
 			{ side: "server", source: "framework", message: odd },
+			{ side: "server", source: "framework", message: "zero status" },
+			{ side: "server", source: "framework", message: "text status" },
+			{ side: "server", source: "framework", message: "symbol status" },
+			{ side: "server", source: "framework", message: opaque },
 			{ side: "server", source: "framework", message: "root failed at /dash" },
 			{ side: "server", source: "framework", message: "child failed at /dash" },
 			{ side: "server", source: "framework", message: "hole failed at /dash" },
@@ -680,6 +710,34 @@ describe("errors on the server", () => {
 		expect([page.status, missing.status]).toStrictEqual([500, 500]);
 		expect(events.map(({ message }) => message)).toStrictEqual(["db down", "fallback failed"]);
 		expect(child.events.map(({ message }) => message)).toStrictEqual(["db down"]);
+	});
+
+	it("gives the sink of a sub-app with errors() no error of a parent with none", async () => {
+		const child = recordingSink();
+		const inner = new Hono<AppServerEnv>();
+		inner.use(async (context, next) => errors({ sink: child.sink }).middleware?.(context, next));
+		inner.get("/missing", (context) => context.text("not here", 404));
+		const fallback: Plugin = {
+			name: "fallback",
+			middleware: async (context, next) => {
+				await next();
+				if (context.res.status === 404) {
+					context.get("reportFrameworkError")?.(new Error("fallback failed"));
+					context.res = context.text("fallback", 500);
+				}
+			},
+		};
+		const { request } = await testServer({
+			plugins: [fallback],
+			routes: (app) => {
+				app.route("/inner", inner);
+			},
+		});
+
+		const missing = await request("/inner/missing");
+
+		expect(missing.status).toBe(500);
+		expect(child.events).toStrictEqual([]);
 	});
 
 	it("keeps the framework's answer and logs one line when the filter throws on a framework error", async () => {

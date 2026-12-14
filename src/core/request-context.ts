@@ -234,6 +234,13 @@ export function bindRequestScope<Args extends unknown[]>(
 		store.snapshot?.() ??
 		(<Result>(inner: () => Result) => withRequestContext(store, scope, inner));
 	return (...args) => {
+		// Why direct in the same request: a later stage can set a store of its own, such as a tenant
+		// in `beforeStatic`, that the snapshot does not hold. A call from another request gets only
+		// the stores that the snapshot holds.
+		if (store.get() === scope) {
+			work(...args);
+			return;
+		}
 		run(() => {
 			work(...args);
 		});

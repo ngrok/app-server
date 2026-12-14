@@ -195,7 +195,12 @@ export function asError(error: unknown): Error {
 		text = String(error);
 	} catch {
 		// Why: a value with no string conversion, such as an object with no prototype, throws here.
-		text = Object.prototype.toString.call(error);
+		// Why a fixed text after: a `Symbol.toStringTag` getter can throw too, and the value stays the cause.
+		try {
+			text = Object.prototype.toString.call(error);
+		} catch {
+			text = "a value with no string form";
+		}
 	}
 	return new Error(`A non-Error value was thrown: ${text}`, { cause: error });
 }
