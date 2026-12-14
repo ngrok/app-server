@@ -426,6 +426,10 @@ export function vercel(options: VercelOptions = {}): HostBuild {
 	checkCdnPaths(options.cdnPaths ?? []);
 	return {
 		runtimeModule: "@ngrok/app-server/vercel",
+		// Why off: the cache adds about 44% to the compressed size of a function, and no deploy showed
+		// yet that a function reads it. Node.js reads a cache only on the Node.js version, the CPU
+		// architecture, and the V8 flags that wrote it. `appServer({ compileCache: true })` turns it on.
+		compileCache: false,
 		// Why brotli only: the function keeps the brotli copy in place of the file and its gzip copy.
 		// Why no copy of a CDN file: the CDN compresses it, and the output holds no dotfile of it.
 		copies: ({ path, assetsPath }) =>

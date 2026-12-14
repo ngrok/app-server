@@ -1,5 +1,6 @@
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { COMPILE_CACHE_DIRECTORY } from "./entry-source.js";
 
 /**
  * A package name: an optional scope and a name, each with no `/` or `\` and
@@ -271,7 +272,8 @@ export const RESOLVE_CALL =
  * `whole` is true keeps each file, and so does a package that the trace
  * finds opaque, or that is in an opaque directory. Each copied package keeps
  * each file when a module of the build is opaque. Each package that such a
- * package depends on keeps each file too. Why `whole`: a native package can load a library through the
+ * package depends on keeps each file too. The directory of the compile cache
+ * makes nothing opaque. Why `whole`: a native package can load a library through the
  * system's loader, such as `sharp` loads libvips, and a trace cannot see it.
  *
  * @example
@@ -303,9 +305,13 @@ export async function removeUntraced(
 	const { trace } = await import("./trace.js");
 	const modules = ownFiles(serverDirectory).filter((file) => /\.[cm]?js$/u.test(file));
 	const { files, opaque } = trace(modules, serverDirectory);
-	for (const each of opaque) {
+	const compileCache = join(serverDirectory, COMPILE_CACHE_DIRECTORY);
+	const opaquePaths = [...opaque]
 		// Why: the URL of a directory, such as `new URL("./", import.meta.url)`, ends in a separator.
-		const path = resolve(each);
+		.map((each) => resolve(each))
+		// Why not the compile cache: the entry names its directory for Node.js, and it holds no module.
+		.filter((path) => path !== compileCache);
+	for (const path of opaquePaths) {
 		const owner = ancestors(path).find((directory) => copied.has(directory));
 		const inside = [...copied.keys()].filter((copy) => copy.startsWith(path + sep));
 		// Why each package for a module of the build: it can load a file of any copied package.
