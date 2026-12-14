@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { heldStream, productionSetup, stubFramework, testServer } from "../../test-server.js";
 import { createServer, serverInternals } from "../create-server.js";
 import { withHeaderHook } from "../header-hook.js";
+import { ResponseEdge } from "../response-edge.js";
 import type { AppServerEnv, Plugin, ServerEnv } from "../types.js";
 import { buildId } from "./build-id.js";
 import { MAX_JOINED_BYTES, streamingCompress } from "./streaming-compress.js";
@@ -26,6 +27,30 @@ function setsHeader(name: string, value: string): Plugin {
 }
 
 describe("streamingCompress", () => {
+	it.each([undefined, "identity", "gzip;q=0, br;q=0"])(
+		"leaves a lazy body unread for Accept-Encoding %s",
+		async (accept) => {
+			const page = new Response("text");
+			const body = vi.spyOn(page, "body", "get");
+			const { app, framework } = await testServer({
+				plugins: [streamingCompress()],
+				render: async () => page,
+			});
+			const edge = new ResponseEdge();
+			const headers = accept == null ? {} : { "Accept-Encoding": accept };
+			const response = await app.request("/", { headers }, { framework, edge });
+
+			expect(body).not.toHaveBeenCalled();
+
+			const head = edge.headersFor(response) ?? [];
+
+			expect(head[head.indexOf("vary") + 1]).toBe("Accept-Encoding");
+			await expect(response.text()).resolves.toBe("text");
+
+			edge.close({ status: response.status, aborted: false, head });
+		},
+	);
+
 	it("sends the first gzip chunk of a streamed page before the stream ends", async () => {
 		const held = heldStream("<html>shell");
 		const { request } = await testServer({
