@@ -91,6 +91,17 @@ async function check(name: string, type: BrowserType, base: string): Promise<voi
 			);
 		}
 		assert.deepEqual([...new Set(posts)], ["/_x"], `${name}: each report goes to the one path`);
+		// Why: the fixture adds HTML to the head of each document with a `documentHead`. React reports
+		// a hydration error as a recoverable error, so no such report means that the pages hydrate.
+		assert.ok(
+			await page.evaluate(() => document.querySelector('meta[name="fixture-head"]') != null),
+			`${name}: the page keeps the HTML of the documentHead after hydration`,
+		);
+		assert.deepEqual(
+			(await sinkEvents(base)).filter(({ source }) => source === "recoverable"),
+			[],
+			`${name}: React hydrates each page with no error`,
+		);
 		process.stdout.write(`ok ${name}\n`);
 	} finally {
 		await browser.close();
