@@ -31,6 +31,7 @@ import { trailingSlash } from "./plugins/trailing-slash.js";
 import type { TrailingSlash } from "./plugins/trailing-slash.js";
 import { checkOptionPlugins, perRequestHeadersOf, presenceHeadersOf } from "./plugin-options.js";
 import { checkCount, MAX_TIMER_MS } from "./check-count.js";
+import { documentHeadStage } from "./document-head.js";
 import { releaseContext, setProcessSink, withRequestContext } from "./request-context.js";
 import { finishResponse } from "./response-edge.js";
 import { settlesWithin } from "./settles-within.js";
@@ -43,6 +44,7 @@ import type {
 	Listener,
 	LogOptions,
 	LogSink,
+	Mode,
 	Plugin,
 	RequestScope,
 	RequestStore,
@@ -467,16 +469,25 @@ export function createServer({
 	const answerThrown = async (thrown: unknown, context: Context<AppServerEnv>) =>
 		onError(asError(thrown), context);
 	let requestStore: RequestStore | undefined;
+	// Why production first: a request before the setup, such as in a test of the app alone, must
+	// not get the tools of development.
+	let mode: Mode = "production";
 	if (trustForwardedProto) {
 		// Why wrap `fetch`: every plugin and route, not only the framework, must see the trusted scheme.
 		const dispatch = app.fetch;
 		app.fetch = async (request, ...rest) => dispatch(withForwardedProto(request), ...rest);
 	}
 	// Why not each plugin: one with only `setup` or `onShutdown` has no work in a request.
-	// Why copies: the server reads the `middleware` and the `etagPart` of each plugin one time, here.
-	const stages = plugins.flatMap(({ middleware, etagPart }) =>
-		middleware == null && etagPart == null ? [] : [{ middleware, etagPart }],
-	);
+	// Why copies: the server reads the `middleware`, the `etagPart`, and the `documentHead` of each
+	// plugin one time, here.
+	// Why a stage of its own for `documentHead`, before the plugin's stage: the HTML then also goes
+	// into a document that the plugin's middleware answers with.
+	const stages = plugins.flatMap(({ middleware, etagPart, documentHead }) => [
+		...(documentHead == null
+			? []
+			: [{ middleware: documentHeadStage(documentHead), etagPart: undefined }]),
+		...(middleware == null && etagPart == null ? [] : [{ middleware, etagPart }]),
+	]);
 	type Answer = Awaited<ReturnType<NonNullable<Plugin["middleware"]>>>;
 	type Run = {
 		context: Context<ServerEnv, string>;
@@ -527,6 +538,7 @@ export function createServer({
 	app.use(async (context, next) => {
 		const requestLog = requestLogger(logger, context);
 		context.set("logger", requestLog);
+		context.set("mode", mode);
 		context.set("shutdown", shutdown);
 		const remoteAddress = context.env?.remoteAddress;
 		context.set(
@@ -627,6 +639,7 @@ export function createServer({
 				for (const plugin of plugins) {
 					await plugin.setup?.(seen);
 				}
+				({ mode } = info);
 				if (!devServerTaken) {
 					throw new Error(
 						"No plugin runs the dev server, so Vite serves no source module, HMR client, or CSS. Add assets() to the plugin list.",

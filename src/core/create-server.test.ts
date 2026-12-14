@@ -1421,6 +1421,9 @@ describe("the pipeline", () => {
 		"the etagPart of a plugin": (fail) => ({
 			plugins: [{ name: "thrower", etagPart: () => fail() }],
 		}),
+		"the documentHead of a plugin": (fail) => ({
+			plugins: [{ name: "thrower", documentHead: () => fail() }],
+		}),
 		"a plugin after next()": (fail) => ({
 			plugins: [
 				{
@@ -2037,6 +2040,67 @@ describe("the pipeline", () => {
 		await expect(etag([part("two"), part("one"), prerenderedPlugin()])).resolves.not.toBe(oneTwo);
 		await expect(etag([part("one"), prerenderedPlugin(), part("two")])).resolves.toBe(one);
 		await expect(etag([prerenderedPlugin()])).resolves.not.toBe(one);
+	});
+
+	it("adds the documentHead of each plugin before </head>, in the order of the plugins, and leaves a request with no HTML alone", async () => {
+		const page = "<html><head><title>x</title></head><body></body></html>";
+		const head = (name: string): Plugin => ({
+			name,
+			documentHead: ({ context }) =>
+				context.req.header("X-Tools") == null ? undefined : `<meta name="${name}">`,
+		});
+		const { request } = await testServer({
+			plugins: [head("first"), head("second")],
+			render: async () =>
+				new Response(page, {
+					headers: {
+						"Content-Type": "text/html",
+						"Content-Length": String(page.length),
+						ETag: '"page"',
+					},
+				}),
+		});
+		const facts = async (response: Response) => [
+			await response.text(),
+			response.headers.get("Content-Length"),
+			response.headers.get("ETag"),
+		];
+
+		const changed = await request("/", { headers: { "X-Tools": "1" } });
+		const alone = await request("/");
+
+		// Why no length and no ETag: they are for the bytes of the page without the HTML.
+		await expect(facts(changed)).resolves.toStrictEqual([
+			'<html><head><title>x</title><meta name="first"><meta name="second"></head><body></body></html>',
+			null,
+			null,
+		]);
+		await expect(facts(alone)).resolves.toStrictEqual([page, String(page.length), '"page"']);
+	});
+
+	it("gives each stage the mode of the server on the context", async () => {
+		const modes: unknown[] = [];
+		const reads: Plugin = {
+			name: "reads",
+			middleware: async (context, next) => {
+				modes.push(context.get("mode"));
+				await next();
+			},
+		};
+		const logger = { log: () => {} };
+		const development = createServer({ plugins: [reads, assets()], logger });
+		await serverInternals(development)?.prepare({
+			...(await productionSetup({ logger })),
+			mode: "development",
+			devServer: async (_context, next) => next(),
+			prerenderedPaths: [],
+		});
+		const { request } = await testServer({ plugins: [reads] });
+
+		await request("/");
+		await development.request("/", undefined, { framework: stubFramework() });
+
+		expect(modes).toStrictEqual(["production", "development"]);
 	});
 
 	const withEdge: { what: string; stages: Stages; answer: [number, string]; logged: unknown[] }[] =

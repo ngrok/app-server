@@ -411,10 +411,11 @@ const changedWithEtagPart = new WeakSet<Context<AppServerEnv>>();
 
 /**
  * Tells the static stages that a stage of the request changes the bytes of
- * each HTML page, as `rewritesHtml` does, and that the `etagPart` of its
- * plugin has each value that the change depends on. So the page keeps an
- * ETag, which has that value, and a matching `If-None-Match` gets a 304.
- * Call it before `next()`, in place of `rewritesHtml`.
+ * each HTML page, as `rewritesHtml` does, and that the request's `etagParts`
+ * have each value that the change depends on, such as the HTML of a
+ * `documentHead`. So the page keeps an ETag, which has that value, and a
+ * matching `If-None-Match` gets a 304. Call it before `next()`, in place of
+ * `rewritesHtml`.
  *
  * @example
  * rewritesHtmlWithEtagPart(context);
@@ -506,7 +507,7 @@ export async function staticResponse(
 	{ files, file, headers, contentTypes }: StaticResponseOptions,
 ): Promise<Response> {
 	const head = fileHead(contentType(file.path, contentTypes), headers);
-	// Why no ranges for HTML: a stage such as `runtimeEnv` can change the bytes of a page.
+	// Why no ranges for HTML: a stage, such as one for a `documentHead`, can change the bytes of a page.
 	const html = head.get("content-type")?.startsWith("text/html") ?? false;
 	if (html) {
 		context.set("staticDocument", file.path);

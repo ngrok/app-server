@@ -282,6 +282,12 @@ export type AppServerEnv = {
 		/** The request ID, set by the `requestId` plugin. */
 		requestId?: string;
 		logger: RequestLogger;
+		/**
+		 * Whether the server runs in development, as under `app-server start`,
+		 * or in production. The server sets it for each request, so a plugin
+		 * that acts in one mode only needs no `setup`.
+		 */
+		mode: Mode;
 		/** The nonce for the request's inline scripts, set by the `contentSecurityPolicy` plugin. */
 		cspNonce?: string;
 		/**
@@ -317,8 +323,8 @@ export type AppServerEnv = {
 		 * Whether a stage that the request passed changes the bytes of an HTML
 		 * body. The stage sets it before its `next()`. The static stages then
 		 * send an HTML file as it is on disk: not its compressed copy, and with
-		 * no `Content-Length`, no ETag, and no 304. `runtimeEnv` does not set
-		 * it: its pages keep their ETag.
+		 * no `Content-Length`, no ETag, and no 304. A `documentHead` does not
+		 * set it: its pages keep their ETag.
 		 */
 		rewritesHtml?: boolean;
 	};
@@ -457,12 +463,25 @@ export type Plugin = {
 	onShutdown?: () => void | Promise<void>;
 	/**
 	 * A value that this plugin's changes to a response depend on, such as the
-	 * env values it writes into each document. The server adds it to the ETag
-	 * of each static file that the request reaches after this plugin, so a 304
-	 * never keeps a response made with an old value. Return `undefined` when
-	 * the plugin changes nothing.
+	 * build ID it sends in a header. The server adds it to the ETag of each
+	 * static file that the request reaches after this plugin, so a 304 never
+	 * keeps a response made with an old value. Return `undefined` when the
+	 * plugin changes nothing.
 	 */
 	etagPart?: () => string | undefined;
+	/**
+	 * HTML for the head of a document, such as a `<script>` or a `<meta>` tag.
+	 * The server puts it before the `</head>` of each HTML document that this
+	 * plugin's middleware and the later stages answer with, prerendered or
+	 * rendered. Return `undefined` to add nothing.
+	 *
+	 * It runs for each request, before the later stages, so it reads the
+	 * request and not the response. The server does not escape the HTML. A
+	 * document that gets it has no `Content-Length`. A prerendered page keeps
+	 * an ETag, which changes with the HTML, and its 304. A rendered document
+	 * loses its ETag.
+	 */
+	documentHead?: (document: { context: Context<AppServerEnv> }) => string | undefined;
 	/**
 	 * Never set it. Why: each function has a `name`, so without this field the
 	 * compiler takes a Hono middleware, or a plugin factory that the app did

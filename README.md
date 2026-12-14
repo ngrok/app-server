@@ -370,7 +370,7 @@ At shutdown, the server runs each `onShutdown` at the same time. When one throws
 
 A plugin that sets a header on the response uses `withHeaderHook`. The hook changes the head once, where the response leaves, after the later stages and after the code that each stage runs after `await next()`. The hook of an inner stage runs first, so an outer stage has the last word. On Node.js and Vercel, the hooks change the list of headers that the server writes, so the response needs no copy. So code after `await next()` sees the response of the later stages without the changes of their hooks. To read or change the final headers, use a hook. A hook can read `requestContext()`. A hook that throws gets the answer of the app's `onError`, as a stage that throws does. On Node.js and Vercel, a wrapper of the app's `fetch` gets the response before the hooks: a header that it sets or deletes goes out, but it does not see the headers that the hooks set. In development, Vite answers some requests itself, such as source modules and `public/` files, and sends the response before the earlier stages get it back. The hooks also run on those responses, before Vite sends the head, so each response gets the same headers in development and in production. The static stages and `streamingCompress()` also run the hooks on a view of the headers before they choose a body, so a `no-transform`, a `Content-Encoding`, or a `Content-Range` from a hook keeps the body as it is. So a hook runs two or three times for a response that `streamingCompress()` compresses or that has a compressed copy. Each run must give the same headers, and a hook must do nothing else, such as log, count, or store a value. A view run can come before the code that a stage runs after `await next()`, and a throw in it changes nothing. A hook can `get`, `has`, `set`, `append`, and `delete` a header.
 
-A plugin that changes a response with a value it reads at run time, as `runtimeEnv` and `buildId` do, returns that value from `etagPart`. The server adds it to the ETag of each static file that the request reaches after the plugin, so a 304 never keeps a response made with an old value.
+A plugin that changes a response with a value it reads at run time, as `buildId` does, returns that value from `etagPart`. The server adds it to the ETag of each static file that the request reaches after the plugin, so a 304 never keeps a response made with an old value.
 
 ```ts
 const version: Plugin = {
@@ -387,9 +387,25 @@ const version: Plugin = {
 };
 ```
 
-A `beforeStatic` plugin that changes the bytes of an HTML page calls `c.set("rewritesHtml", true)` before its `next()`. The static stages then send the HTML file as it is on disk, not its compressed copy, and with no `Content-Length`, because the plugin changes the length. Without it, a client that accepts gzip or brotli gets the copy, with a `Content-Encoding` that the plugin must not change.
+A plugin that adds HTML to the head of a document, such as a `<script>` or a `<meta>` tag, returns it from `documentHead`. The server puts the HTML before the `</head>` of each HTML document that the plugin's middleware and the later stages answer with, prerendered or rendered. The HTML of each plugin goes in the order of the plugin list. `documentHead` runs for each request, before the later stages, so it reads the request and not the response. When it returns `undefined`, the response does not change. The server does not escape the HTML. `runtimeEnv` adds its values with `documentHead`.
 
-The page also goes out with no ETag, and an `If-None-Match` gets the full page. Why: the server does not know which values the change depends on, so a 304 could keep a page that the plugin made with an old value. An `etagPart` of the plugin does not give the ETag back, because `rewritesHtml` does not say that the `etagPart` has each of these values. The pages of `runtimeEnv` keep their ETag and their 304: its change depends only on the public values, which are its `etagPart`. A response of the framework that sets its own `Content-Length` keeps it when the plugin replaces `c.res`, because Hono copies each header of the old response. The plugin deletes that header in a header hook.
+`context.get("mode")` is `"development"` under `app-server start`, and `"production"` in each other case. A plugin that acts in one mode only reads it in its `documentHead`, its `middleware`, or a header hook, so it needs no `setup`.
+
+```ts
+const reviewTools: Plugin = {
+	name: "review-tools",
+	documentHead: ({ context }) =>
+		context.get("mode") === "development"
+			? `<script nonce="${context.get("cspNonce")}" src="https://tools.example.com/review.js" defer></script>`
+			: undefined,
+};
+```
+
+A document that gets the HTML goes out with no `Content-Length`. A prerendered page goes out as its file on disk, not its compressed copy. It keeps its ETag and its 304: the ETag has the HTML, so it changes when the HTML does. A rendered document loses its ETag. A response with a `Content-Encoding` or a `Content-Range` does not change. With `contentSecurityPolicy`, a prerendered page trusts `'self'` and hashes, not the nonce, so a `<script>` of another host runs only in a rendered document.
+
+A `beforeStatic` plugin that changes the bytes of an HTML page in another way, in its own middleware, calls `c.set("rewritesHtml", true)` before its `next()`. The static stages then send the HTML file as it is on disk, not its compressed copy, and with no `Content-Length`, because the plugin changes the length. Without it, a client that accepts gzip or brotli gets the copy, with a `Content-Encoding` that the plugin must not change.
+
+The page also goes out with no ETag, and an `If-None-Match` gets the full page. Why: the server does not know which values the change depends on, so a 304 could keep a page that the plugin made with an old value. An `etagPart` of the plugin does not give the ETag back, because `rewritesHtml` does not say that the `etagPart` has each of these values. A page that a `documentHead` changes keeps its ETag and its 304, because the server puts the HTML in the ETag. A response of the framework that sets its own `Content-Length` keeps it when the plugin replaces `c.res`, because Hono copies each header of the old response. The plugin deletes that header in a header hook.
 
 A plugin can keep its own value on the Hono context, such as the ID of the user. For TypeScript, declare the value one time, in a module such as `server.ts`. `c.set("userId", …)` and `c.get("userId")` then type-check in each plugin, each route, and each option callback. The declaration needs the one copy of Hono of [Install](#install).
 
