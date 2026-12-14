@@ -471,15 +471,17 @@ export type Plugin = {
 	etagPart?: () => string | undefined;
 	/**
 	 * HTML for the head of a document, such as a `<script>` or a `<meta>` tag.
-	 * The server puts it before the `</head>` of each HTML document that this
-	 * plugin's middleware and the later stages answer with, prerendered or
-	 * rendered. Return `undefined` to add nothing.
+	 * The server puts it directly before the first `</head>` of each HTML
+	 * document that this plugin's middleware and the later stages answer with,
+	 * prerendered or rendered. So the HTML of a later plugin comes first in
+	 * the document. Return `undefined` to add nothing.
 	 *
 	 * It runs for each request, before the later stages, so it reads the
-	 * request and not the response. The server does not escape the HTML. A
-	 * document that gets it has no `Content-Length`. A prerendered page keeps
-	 * an ETag, which changes with the HTML, and its 304. A rendered document
-	 * loses its ETag.
+	 * request and not the response. The server does not escape the HTML. The
+	 * server removes the `Content-Length` of a document that gets it. A
+	 * prerendered page keeps an ETag, which changes with the HTML, and its
+	 * 304. A rendered document loses its ETag. A response with a
+	 * `Content-Encoding` or a `Content-Range` does not change.
 	 */
 	documentHead?: (document: { context: Context<AppServerEnv> }) => string | undefined;
 	/**

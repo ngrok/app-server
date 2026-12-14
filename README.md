@@ -387,7 +387,7 @@ const version: Plugin = {
 };
 ```
 
-A plugin that adds HTML to the head of a document, such as a `<script>` or a `<meta>` tag, returns it from `documentHead`. The server puts the HTML before the `</head>` of each HTML document that the plugin's middleware and the later stages answer with, prerendered or rendered. The HTML of each plugin goes in the order of the plugin list. `documentHead` runs for each request, before the later stages, so it reads the request and not the response. When it returns `undefined`, the response does not change. The server does not escape the HTML. `runtimeEnv` adds its values with `documentHead`.
+A plugin that adds HTML to the head of a document, such as a `<script>` or a `<meta>` tag, returns it from `documentHead`. The server puts the HTML directly before the first `</head>` of each HTML document that the plugin's middleware and the later stages answer with, prerendered or rendered. So the HTML of a later plugin comes first in the document. `documentHead` runs for each request, before the later stages, so it reads the request and not the response. When it returns `undefined`, the response does not change. The server does not escape the HTML, and it adds the HTML as UTF-8. `runtimeEnv` adds its values with `documentHead`, and [Environment](#environment) gives the rules of the search for `</head>`.
 
 `context.get("mode")` is `"development"` under `app-server start`, and `"production"` in each other case. A plugin that acts in one mode only reads it in its `documentHead`, its `middleware`, or a header hook, so it needs no `setup`.
 
@@ -401,7 +401,13 @@ const reviewTools: Plugin = {
 };
 ```
 
-A document that gets the HTML goes out with no `Content-Length`. A prerendered page goes out as its file on disk, not its compressed copy. It keeps its ETag and its 304: the ETag has the HTML, so it changes when the HTML does. A rendered document loses its ETag. A response with a `Content-Encoding` or a `Content-Range` does not change. With `contentSecurityPolicy`, a prerendered page trusts `'self'` and hashes, not the nonce, so a `<script>` of another host runs only in a rendered document.
+The server removes the `Content-Length` of a document that gets the HTML, because the length changes. A prerendered page goes out as its file on disk, not its compressed copy. It keeps its ETag and its 304: the ETag has the HTML, so it changes when the HTML does. HTML that changes with each request gives the page a new ETag each time, so the page gets no 304. The ETag of a file that is not HTML does not change with the HTML. A rendered document loses its ETag. A response with a `Content-Encoding` or a `Content-Range` does not change, so put the plugin after `streamingCompress()`, such as in `beforeStatic`. With `contentSecurityPolicy`, a prerendered page trusts `'self'` and hashes, not the nonce, so a `<script>` of another host runs only in a rendered document.
+
+The HTML has three limits:
+
+- A rendered document that the app answers with its own 304 does not get the HTML. An app that sends an ETag for a rendered document must change the ETag with the HTML.
+- In development, an HTML file that Vite sends itself, such as a file of `public/`, does not get the HTML.
+- With `vercel({ cdnPages: true })`, a page on the CDN has the HTML that the two clients of the build got. When the HTML changes with another value of the request, keep the page in the function with a `cdnPages` function.
 
 A `beforeStatic` plugin that changes the bytes of an HTML page in another way, in its own middleware, calls `context.set("rewritesHtml", true)` before its `next()`. The static stages then send the HTML file as it is on disk, not its compressed copy, and with no `Content-Length`, because the plugin changes the length. Without it, a client that accepts gzip or brotli gets the copy, with a `Content-Encoding` that the plugin must not change.
 

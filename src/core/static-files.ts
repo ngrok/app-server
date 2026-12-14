@@ -406,28 +406,32 @@ function respond(body: ReadableStream<Uint8Array> | null, status: number, head: 
 	return response;
 }
 
-/** The requests of {@link rewritesHtmlWithEtagPart}. */
-const changedWithEtagPart = new WeakSet<Context<AppServerEnv>>();
+/** The HTML that the stages of each request add to its HTML pages, in the order of the stages. */
+const addedToPages = new WeakMap<Context<AppServerEnv>, string[]>();
 
 /**
- * Tells the static stages that a stage of the request changes the bytes of
- * each HTML page, as `rewritesHtml` does, and that the request's `etagParts`
- * have each value that the change depends on, such as the HTML of a
- * `documentHead`. So the page keeps an ETag, which has that value, and a
- * matching `If-None-Match` gets a 304. Call it before `next()`, in place of
- * `rewritesHtml`.
+ * Tells the static stages that a stage of the request adds `html` to each
+ * HTML page, as the stage of a `documentHead` does. An HTML file then goes
+ * out as it is on disk, as with `rewritesHtml`. Its ETag has `html`, so the
+ * page keeps a 304. Why not in `etagParts`: a file that is not HTML does not
+ * get `html`, so its ETag must not change with it. Call it before `next()`.
  *
  * @example
- * rewritesHtmlWithEtagPart(context);
+ * addsToPages(context, '<meta name="build" content="1">');
  * await next();
  */
-export function rewritesHtmlWithEtagPart(context: Context<AppServerEnv>): void {
-	changedWithEtagPart.add(context);
+export function addsToPages(context: Context<AppServerEnv>, html: string): void {
+	const added = addedToPages.get(context);
+	if (added == null) {
+		addedToPages.set(context, [html]);
+	} else {
+		added.push(html);
+	}
 }
 
 /** Whether a stage of the request changes the bytes of each HTML page. */
 function changesPages(context: Context<AppServerEnv>): boolean {
-	return context.get("rewritesHtml") === true || changedWithEtagPart.has(context);
+	return context.get("rewritesHtml") === true || addedToPages.has(context);
 }
 
 /**
@@ -437,8 +441,8 @@ function changesPages(context: Context<AppServerEnv>): boolean {
  *
  * With `rewritesHtml`, the page gets no ETag and no 304. Why: the server
  * does not know which values the change depends on, so a 304 could keep a
- * page that the stage made with an old value. Without it, the request's
- * `etagParts` have these values (see {@link rewritesHtmlWithEtagPart}).
+ * page that the stage made with an old value. Without it, the ETag has the
+ * HTML that the stages add (see {@link addsToPages}).
  */
 async function changedPage(
 	context: Context<ServerEnv>,
@@ -448,7 +452,7 @@ async function changedPage(
 	head.delete("etag");
 	head.delete("content-length");
 	if (context.get("rewritesHtml") !== true) {
-		const parts = context.get("etagParts") ?? [];
+		const parts = [...(context.get("etagParts") ?? []), ...(addedToPages.get(context) ?? [])];
 		const hash =
 			parts.length === 0 ? undefined : (keptPartsHash(parts) ?? (await partsHash(parts)));
 		const etag = fileEtag(file, hash, undefined);
@@ -494,7 +498,7 @@ export type StaticResponseOptions = {
  * When an earlier stage changes the bytes of each HTML page, an HTML file
  * goes out as it is on disk, with no copy and no `Content-Length`. With
  * `rewritesHtml`, it also has no ETag, and an `If-None-Match` gets the full
- * page. With {@link rewritesHtmlWithEtagPart}, it keeps an ETag and its 304.
+ * page. With {@link addsToPages}, it keeps an ETag and its 304.
  *
  * @example
  * const file = await findStaticFile(files, "/llms.txt");

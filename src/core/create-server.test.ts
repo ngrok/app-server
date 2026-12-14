@@ -2043,7 +2043,7 @@ describe("the pipeline", () => {
 		await expect(etag([prerenderedPlugin()])).resolves.not.toBe(one);
 	});
 
-	it("adds the documentHead of each plugin before </head>, in the order of the plugins, and leaves a request with no HTML alone", async () => {
+	it("adds the documentHead of each plugin directly before </head>, so the HTML of a later plugin comes first, and leaves a request with no HTML alone", async () => {
 		const page = "<html><head><title>x</title></head><body></body></html>";
 		const head = (name: string): Plugin => ({
 			name,
@@ -2072,11 +2072,85 @@ describe("the pipeline", () => {
 
 		// Why no length and no ETag: they are for the bytes of the page without the HTML.
 		await expect(facts(changed)).resolves.toStrictEqual([
-			'<html><head><title>x</title><meta name="first"><meta name="second"></head><body></body></html>',
+			'<html><head><title>x</title><meta name="second"><meta name="first"></head><body></body></html>',
 			null,
 			null,
 		]);
 		await expect(facts(alone)).resolves.toStrictEqual([page, String(page.length), '"page"']);
+	});
+
+	it("reads the header hook of a later stage for a page with a documentHead: it drops a length and an ETag from the hook, and keeps a part of a page as it is", async () => {
+		const page = "<html><head></head><body></body></html>";
+		const head: Plugin = { name: "head", documentHead: () => "<meta>" };
+		const later: Plugin = {
+			name: "later",
+			middleware: async (context, next) =>
+				withHeaderHook({
+					context,
+					next,
+					hook: (headers) => {
+						if (context.req.path === "/part") {
+							headers.set("Content-Range", `bytes 0-${page.length - 1}/${page.length}`);
+						} else {
+							headers.set("Content-Length", String(page.length));
+							headers.set("ETag", '"page"');
+						}
+					},
+				}),
+		};
+		const { request } = await testServer({
+			plugins: [head, later],
+			render: async () => new Response(page, { headers: { "Content-Type": "text/html" } }),
+		});
+
+		const whole = await request("/");
+		const part = await request("/part");
+
+		expect([
+			await whole.text(),
+			whole.headers.get("Content-Length"),
+			whole.headers.get("ETag"),
+		]).toStrictEqual(["<html><head><meta></head><body></body></html>", null, null]);
+		await expect(part.text()).resolves.toBe(page);
+	});
+
+	it("gives a file that is not HTML the same ETag when the documentHead changes with the request, and a page a new one", async () => {
+		let count = 0;
+		const counter: Plugin = {
+			name: "counter",
+			documentHead: () => {
+				count += 1;
+				return `<meta name="count" content="${count}">`;
+			},
+		};
+		const { request } = await testServer({
+			plugins: [counter, assets(), prerenderedPlugin()],
+			clientDirectory,
+			prerenderedPaths: ["/about"],
+		});
+		const again = async (path: string) => {
+			const etag = (await request(path)).headers.get("ETag") ?? "";
+			return (await request(path, { headers: { "If-None-Match": etag } })).status;
+		};
+
+		await expect(again("/assets/app-abc.js")).resolves.toBe(304);
+		await expect(again("/about")).resolves.toBe(200);
+	});
+
+	it("gives a request with a documentHead and no answer the answer of the app's onError", async () => {
+		const { request } = await testServer({
+			plugins: [
+				{ name: "head", documentHead: () => "<meta>" },
+				{
+					name: "forgetful",
+					middleware: async (context) => {
+						context.header("Content-Type", "text/html");
+					},
+				},
+			],
+		});
+
+		expect((await request("/")).status).toBe(500);
 	});
 
 	it("gives each stage the mode of the server on the context", async () => {
@@ -2097,11 +2171,23 @@ describe("the pipeline", () => {
 			prerenderedPaths: [],
 		});
 		const { request } = await testServer({ plugins: [reads] });
+		// Why no `assets()`: the setup of development then fails, and the mode must stay as it was.
+		const failed = createServer({ plugins: [reads], logger });
+
+		await expect(
+			serverInternals(failed)?.prepare({
+				...(await productionSetup({ logger })),
+				mode: "development",
+				devServer: async (_context, next) => next(),
+				prerenderedPaths: [],
+			}),
+		).rejects.toThrow("No plugin runs the dev server");
 
 		await request("/");
 		await development.request("/", undefined, { framework: stubFramework() });
+		await failed.request("/", undefined, { framework: stubFramework() });
 
-		expect(modes).toStrictEqual(["production", "development"]);
+		expect(modes).toStrictEqual(["production", "development", "production"]);
 	});
 
 	const withEdge: { what: string; stages: Stages; answer: [number, string]; logged: unknown[] }[] =

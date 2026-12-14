@@ -1,6 +1,13 @@
 import type { Context, MiddlewareHandler, Next } from "hono";
-import { replaceResponse, writableHeaders } from "./header-hook.js";
-import { rewritesHtmlWithEtagPart } from "./static-files.js";
+import {
+	bodyHooks,
+	headerList,
+	hookedView,
+	replaceResponse,
+	withBuiltInHeaderHook,
+	writableHeaders,
+} from "./header-hook.js";
+import { addsToPages } from "./static-files.js";
 import type { AppServerEnv, Plugin, ServerEnv } from "./types.js";
 
 // The `documentHead` of a plugin: the search for the end of an HTML head, the stream that adds
@@ -177,65 +184,87 @@ function injectBeforeHeadEnd(
 /** HTML for the head of a document, with its bytes. */
 type HeadHtml = { html: string; bytes: Uint8Array };
 
-/**
- * The HTML of each `documentHead` that a request passed, in the order of the
- * plugins. Why a list for each request: the first stage with HTML adds all
- * of it, so the HTML is in the order of the plugins and the body gets one
- * search.
- */
-const heads = new WeakMap<Context<AppServerEnv>, HeadHtml[]>();
+/** Whether `headers` are for a part of a body or for an encoded body, which must keep its bytes. */
+function keepsBytes(headers: { has: (name: string) => boolean }): boolean {
+	return headers.has("Content-Encoding") || headers.has("Content-Range");
+}
 
 /**
- * Runs the later stages, then adds the HTML of `first`, and of each later
- * `documentHead` that the request passed, before the `</head>` of an HTML
+ * Runs the later stages, then adds `head` before the `</head>` of an HTML
  * document that they answer with.
  */
-async function withHeads({
+async function withHead({
 	context,
 	next,
-	first,
+	head,
 }: {
 	context: Context<AppServerEnv>;
 	next: Next;
-	first: HeadHtml;
+	head: HeadHtml;
 }): Promise<void> {
-	const all = [first];
-	heads.set(context, all);
-	// Why before `next()`: the static stages then send the HTML file as it is on disk, not its
-	// compressed copy.
-	rewritesHtmlWithEtagPart(context);
-	await next();
+	// Why before `next()`: the static stages then send an HTML file as it is on disk, not its
+	// compressed copy, with an ETag that has the HTML. So a 304 never keeps a page with other HTML.
+	addsToPages(context, head.html);
+	/** The headers for the bytes before the HTML, when the stage added the HTML. */
+	let stale: readonly string[] = [];
+	// Why a hook too: the hook of a later stage runs after the code below, and can set the length or
+	// the ETag of the bytes before the HTML again.
+	await withBuiltInHeaderHook({
+		context,
+		next,
+		hook: (headers) => {
+			for (const name of stale) {
+				headers.delete(name);
+			}
+		},
+	});
+	// Why: a read of `context.res` gives a request with no answer an empty response, and the server
+	// then does not see that the request has none.
+	if (!context.finalized) {
+		return;
+	}
 	const response = context.res;
 	// Why the type first: most responses are not HTML, and they then need one header read.
 	if (
 		!(response.headers.get("Content-Type")?.startsWith("text/html") ?? false) ||
-		response.headers.has("Content-Encoding") ||
-		// Why: the HTML changes the bytes, so a `Content-Range` would no longer match them.
-		response.headers.has("Content-Range")
+		keepsBytes(response.headers)
 	) {
 		return;
 	}
+	// Why the hooks: a header hook can set these headers, and it runs only where the response leaves.
+	const server: Context<ServerEnv> = context;
+	const hooks = bodyHooks(server);
+	if (hooks != null && keepsBytes(hookedView(hooks, headerList(response.headers)))) {
+		return;
+	}
 	if (response.body != null) {
-		// Why not `joined` for one plugin: its bytes need no copy.
-		const bytes = all.length === 1 ? first.bytes : joined(...all.map((head) => head.bytes));
-		replaceResponse(context, new Response(injectBeforeHeadEnd(response.body, bytes), response));
+		replaceResponse(
+			context,
+			new Response(injectBeforeHeadEnd(response.body, head.bytes), response),
+		);
 	}
 	// Why for HEAD too: it gets the headers that GET gets. The HTML changes the length.
+	// Why not the ETag of a file of the static stages: it has the HTML. The ETag of a rendered
+	// document does not have it, so a 304 could keep other HTML.
+	stale = context.get("staticDocument") == null ? ["Content-Length", "ETag"] : ["Content-Length"];
+	// Why here too: an earlier stage, such as `streamingCompress`, reads the length after its `next()`.
 	const headers = writableHeaders(context);
-	headers.delete("Content-Length");
-	// Why not for a file of the static stages: its ETag has the HTML, from `etagParts`. The ETag of
-	// a rendered document does not have it, so a 304 could keep other HTML.
-	if (context.get("staticDocument") == null) {
-		headers.delete("ETag");
+	for (const name of stale) {
+		headers.delete(name);
 	}
 }
 
 /**
  * The stage for the `documentHead` of a plugin. It asks the plugin for HTML
- * before the later stages run. The HTML goes before the `</head>` of each
- * HTML document that they answer with, prerendered or rendered, after the
- * HTML of each earlier plugin. A request that gets no HTML from the plugin
- * goes on with no change.
+ * before the later stages run, and adds that HTML directly before the
+ * `</head>` of each HTML document that they answer with, prerendered or
+ * rendered. So the HTML of a later plugin comes first in the document. A
+ * request that gets no HTML from the plugin goes on with no change.
+ *
+ * Why each stage adds its own HTML: a stage then changes only the response
+ * that it gets from its `next()`, as each other stage does. So the HTML goes
+ * in before a compression stage that comes earlier in the list, and not into
+ * a response that an earlier stage sends in place of this one.
  *
  * @example
  * documentHeadStage(({ context }) => `<meta name="request-id" content="${context.get("requestId")}">`);
@@ -254,15 +283,6 @@ export function documentHeadStage(
 		if (last?.html !== html) {
 			last = { html, bytes: encoder.encode(html) };
 		}
-		const server: Context<ServerEnv> = context;
-		// Why: the ETag of a file of the later static stages then has the HTML, so a 304 never
-		// keeps a page with other HTML.
-		server.set("etagParts", [...(server.get("etagParts") ?? []), html]);
-		const earlier = heads.get(context);
-		if (earlier == null) {
-			return withHeads({ context, next, first: last });
-		}
-		earlier.push(last);
-		return next();
+		return withHead({ context, next, head: last });
 	};
 }

@@ -639,12 +639,13 @@ export function createServer({
 				for (const plugin of plugins) {
 					await plugin.setup?.(seen);
 				}
-				({ mode } = info);
 				if (!devServerTaken) {
 					throw new Error(
 						"No plugin runs the dev server, so Vite serves no source module, HMR client, or CSS. Add assets() to the plugin list.",
 					);
 				}
+				// Why after each check: a setup that fails must not leave the mode of development on.
+				({ mode } = info);
 				app.all("*", frameworkRoute);
 			})().catch((error: unknown) => {
 				// Why: the next request on a serverless host runs each `setup` again.

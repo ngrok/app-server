@@ -4,10 +4,10 @@
 
 A plugin can now add HTML to the head of each HTML document, and read the mode of the server in a request.
 
-- `documentHead` on a plugin returns HTML, such as a `<script>` or a `<meta>` tag, and the server puts it before `</head>`. The server owns the rules for the changed bytes: the document gets no `Content-Length`, a prerendered page keeps an ETag that has the HTML, and a rendered document loses its ETag. Before, a plugin needed its own search for `</head>` and its own copy of these rules.
+- `documentHead` on a plugin returns HTML, such as a `<script>` or a `<meta>` tag, and the server puts it directly before `</head>`. The server owns the rules for the changed bytes: it removes the `Content-Length` of the document, a prerendered page keeps an ETag that has the HTML, and a rendered document loses its ETag. Before, a plugin needed its own search for `</head>` and its own copy of these rules.
 - `context.get("mode")` is `"development"` under `app-server start`, and `"production"` in each other case. Before, a plugin had to keep the mode from its `setup`.
 
-`runtimeEnv` now adds its values with `documentHead`. Its documents and their ETags do not change.
+`runtimeEnv` now adds its values with `documentHead`. Its documents do not change. A static file that is not HTML no longer has the public values in its ETag, because the file does not get them.
 
 To migrate a plugin: nothing breaks, so a plugin that works today works after the update. To make a plugin smaller, change these two patterns.
 

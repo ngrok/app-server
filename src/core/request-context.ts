@@ -290,6 +290,7 @@ export async function appFetch(request: Request): Promise<Response> {
 	} = requestContextValues(context);
 	inner.set("requestId", requestId);
 	inner.set("logger", requestLogger);
+	inner.set("mode", context.get("mode"));
 	inner.set("cspNonce", cspNonce);
 	inner.set("clientAddress", clientAddress);
 	return context.env.framework.fetch(request, inner);
