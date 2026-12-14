@@ -230,28 +230,28 @@ export function streamingCompress(): Plugin {
 					}
 				},
 			});
-			const response = context.res;
-			const type = response.headers.get("Content-Type");
-			if (type != null && !isCompressible(type)) {
+			const accept = context.req.header("Accept-Encoding");
+			if (accept == null || context.req.method === "HEAD") {
 				return;
 			}
-			const length = response.headers.get("Content-Length");
-			const { body } = response;
-			const accept = context.req.header("Accept-Encoding");
-			if (
-				accept == null ||
-				type == null ||
-				body == null ||
-				context.req.method === "HEAD" ||
-				(length != null && Number(length) < MIN_COMPRESS_BYTES) ||
-				keepsBody(response.headers)
-			) {
+			const response = context.res;
+			const { headers } = response;
+			const type = headers.get("Content-Type");
+			if (type == null || !isCompressible(type)) {
+				return;
+			}
+			const length = headers.get("Content-Length");
+			if ((length != null && Number(length) < MIN_COMPRESS_BYTES) || keepsBody(headers)) {
 				return;
 			}
 			// Why after the checks: most responses stop there, such as a static file with a compressed copy
 			// and a 304, and they need no parse. A request with no header needs no other check.
 			const chosen = choose(accept);
 			if (chosen == null) {
+				return;
+			}
+			const { body } = response;
+			if (body == null) {
 				return;
 			}
 			let source: ReadableStream<Uint8Array> = body;

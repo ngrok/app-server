@@ -5,6 +5,7 @@ import type { Encoding } from "./compression.js";
 import { bodyHooks, hookedView } from "./header-hook.js";
 import type { AppServerEnv, ByteRange, ServerEnv, StaticFiles } from "./types.js";
 import { withVary } from "./vary.js";
+import { wholeBody } from "./whole-body.js";
 
 /** A file under the client build that answers a request. */
 export type StaticFile = {
@@ -244,6 +245,8 @@ const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
  * `files` that keep the bytes of each small file in memory after the first
  * read, up to {@link KEPT_TOTAL_BYTES} in all. Use it only for files that
  * do not change while the server runs, such as a `StaticFiles.snapshot()`.
+ * The body of a kept file is a {@link wholeBody}: a listener that writes each
+ * response itself sends the kept bytes, and each other reader gets a copy.
  *
  * @example
  * const files = keptFiles(await nodeFiles("build/client").snapshot());
@@ -277,18 +280,10 @@ export function keptFiles(files: StaticFiles): StaticFiles {
 					total -= info.size;
 				});
 			}
-			// Why a copy: a later stage can change the bytes that it reads.
+			// Why no copy here: `wholeBody` copies the bytes only for a stage that reads them.
 			const range = options?.range;
-			const chunk = (await bytes).slice(
-				range?.start ?? 0,
-				range == null ? undefined : range.end + 1,
-			);
-			return new ReadableStream<Uint8Array>({
-				start(controller) {
-					controller.enqueue(chunk);
-					controller.close();
-				},
-			});
+			const whole = await bytes;
+			return wholeBody(range == null ? whole : whole.subarray(range.start, range.end + 1));
 		},
 	};
 }
