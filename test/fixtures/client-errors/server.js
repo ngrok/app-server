@@ -13,6 +13,14 @@ const app = createServer({
 				events.push(event);
 			},
 		},
+		// Why: `test/browsers.ts` then proves that React hydrates a document with this HTML in it.
+		beforeStatic: [
+			{
+				name: "fixture-head",
+				documentHead: () =>
+					'<meta name="fixture-head" content="1"><script>window.fixtureHead = true;</script>',
+			},
+		],
 	}),
 });
 app.get("/events", (context) => context.json(events));

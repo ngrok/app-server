@@ -406,27 +406,28 @@ function respond(body: ReadableStream<Uint8Array> | null, status: number, head: 
 	return response;
 }
 
-/** The requests of {@link rewritesHtmlWithEtagPart}. */
-const changedWithEtagPart = new WeakSet<Context<AppServerEnv>>();
-
 /**
- * Tells the static stages that a stage of the request changes the bytes of
- * each HTML page, as `rewritesHtml` does, and that the `etagPart` of its
- * plugin has each value that the change depends on. So the page keeps an
- * ETag, which has that value, and a matching `If-None-Match` gets a 304.
- * Call it before `next()`, in place of `rewritesHtml`.
+ * Tells the static stages that a stage of the request adds `html` to each
+ * HTML page, as the stage of a `documentHead` does. An HTML file then goes
+ * out as it is on disk, as with `rewritesHtml`. Its ETag has `html`, so the
+ * page keeps a 304. Why not in `etagParts`: a file that is not HTML does not
+ * get `html`, so its ETag must not change with it. Call it before `next()`.
+ *
+ * Why on the context, not in a map of this module: an app can load two
+ * copies of the package, such as a plugin bundle with its own copy. The
+ * static stage of one copy must see the HTML from the other.
  *
  * @example
- * rewritesHtmlWithEtagPart(context);
+ * addsToPages(context, '<meta name="build" content="1">');
  * await next();
  */
-export function rewritesHtmlWithEtagPart(context: Context<AppServerEnv>): void {
-	changedWithEtagPart.add(context);
+export function addsToPages(context: Context<ServerEnv>, html: string): void {
+	context.set("addedToPages", [...(context.get("addedToPages") ?? []), html]);
 }
 
 /** Whether a stage of the request changes the bytes of each HTML page. */
-function changesPages(context: Context<AppServerEnv>): boolean {
-	return context.get("rewritesHtml") === true || changedWithEtagPart.has(context);
+function changesPages(context: Context<ServerEnv>): boolean {
+	return context.get("rewritesHtml") === true || context.get("addedToPages") != null;
 }
 
 /**
@@ -436,8 +437,8 @@ function changesPages(context: Context<AppServerEnv>): boolean {
  *
  * With `rewritesHtml`, the page gets no ETag and no 304. Why: the server
  * does not know which values the change depends on, so a 304 could keep a
- * page that the stage made with an old value. Without it, the request's
- * `etagParts` have these values (see {@link rewritesHtmlWithEtagPart}).
+ * page that the stage made with an old value. Without it, the ETag has the
+ * HTML that the stages add (see {@link addsToPages}).
  */
 async function changedPage(
 	context: Context<ServerEnv>,
@@ -447,7 +448,7 @@ async function changedPage(
 	head.delete("etag");
 	head.delete("content-length");
 	if (context.get("rewritesHtml") !== true) {
-		const parts = context.get("etagParts") ?? [];
+		const parts = [...(context.get("etagParts") ?? []), ...(context.get("addedToPages") ?? [])];
 		const hash =
 			parts.length === 0 ? undefined : (keptPartsHash(parts) ?? (await partsHash(parts)));
 		const etag = fileEtag(file, hash, undefined);
@@ -493,7 +494,7 @@ export type StaticResponseOptions = {
  * When an earlier stage changes the bytes of each HTML page, an HTML file
  * goes out as it is on disk, with no copy and no `Content-Length`. With
  * `rewritesHtml`, it also has no ETag, and an `If-None-Match` gets the full
- * page. With {@link rewritesHtmlWithEtagPart}, it keeps an ETag and its 304.
+ * page. With {@link addsToPages}, it keeps an ETag and its 304.
  *
  * @example
  * const file = await findStaticFile(files, "/llms.txt");
@@ -506,7 +507,7 @@ export async function staticResponse(
 	{ files, file, headers, contentTypes }: StaticResponseOptions,
 ): Promise<Response> {
 	const head = fileHead(contentType(file.path, contentTypes), headers);
-	// Why no ranges for HTML: a stage such as `runtimeEnv` can change the bytes of a page.
+	// Why no ranges for HTML: a stage, such as one for a `documentHead`, can change the bytes of a page.
 	const html = head.get("content-type")?.startsWith("text/html") ?? false;
 	if (html) {
 		context.set("staticDocument", file.path);

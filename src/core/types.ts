@@ -169,7 +169,7 @@ export type SentResponse = {
 	status: number;
 	/**
 	 * The headers that went out with `status`, after each header hook. Read
-	 * them here, not from `c.res`, which can lack the changes of the hooks: on
+	 * them here, not from `context.res`, which can lack the changes of the hooks: on
 	 * Node.js and Vercel the hooks change the list that the listener writes,
 	 * and Bun empties the headers of a response that it sent.
 	 */
@@ -282,6 +282,12 @@ export type AppServerEnv = {
 		/** The request ID, set by the `requestId` plugin. */
 		requestId?: string;
 		logger: RequestLogger;
+		/**
+		 * Whether the server runs in development, as under `app-server start`,
+		 * or in production. The server sets it for each request, so a plugin
+		 * that acts in one mode only needs no `setup`.
+		 */
+		mode: Mode;
 		/** The nonce for the request's inline scripts, set by the `contentSecurityPolicy` plugin. */
 		cspNonce?: string;
 		/**
@@ -317,8 +323,8 @@ export type AppServerEnv = {
 		 * Whether a stage that the request passed changes the bytes of an HTML
 		 * body. The stage sets it before its `next()`. The static stages then
 		 * send an HTML file as it is on disk: not its compressed copy, and with
-		 * no `Content-Length`, no ETag, and no 304. `runtimeEnv` does not set
-		 * it: its pages keep their ETag.
+		 * no `Content-Length`, no ETag, and no 304. A `documentHead` does not
+		 * set it: its pages keep their ETag.
 		 */
 		rewritesHtml?: boolean;
 	};
@@ -338,6 +344,12 @@ export type ServerEnv = {
 		 * static stages add them to each file's ETag.
 		 */
 		etagParts?: readonly string[];
+		/**
+		 * The HTML that the stage of each `documentHead` adds to the HTML pages
+		 * of the request, in the order of the stages. The static stages add it
+		 * to the ETag of an HTML file, and not to the ETag of another file.
+		 */
+		addedToPages?: readonly string[];
 		/** The header hook of each stage that the request passed, in order. See {@link HeaderHook}. */
 		headerHooks?: HeaderHook[];
 		/** The reports of `onResponseSent` for the request. */
@@ -365,10 +377,11 @@ export type ResponseHeaders = {
  * A dev server middleware that sends its own response runs the hooks before
  * it sends the head.
  *
- * The static stages and `streamingCompress` also run the hooks on a view of
- * the headers, to read the `Cache-Control` that leaves. So a hook can run two
- * or three times for one request: each run must give the same headers and do
- * nothing else, such as log, count, or store a value. A view run can come
+ * The static stages, `streamingCompress`, and the stage of a `documentHead`
+ * also run the hooks on a view of the headers, to read the headers that
+ * leave. So a hook can run more than one time for one request: each run
+ * must give the same headers and do nothing else, such as log, count, or
+ * store a value. A view run can come
  * before the code that a stage runs after its `next()`, and a throw in it
  * changes nothing.
  */
@@ -437,7 +450,7 @@ export type SetupInfo = {
  * @example
  * const livez: Plugin = {
  * 	name: "livez",
- * 	middleware: async (c, next) => (c.req.path === "/livez" ? c.text("ok") : next()),
+ * 	middleware: async (context, next) => (context.req.path === "/livez" ? context.text("ok") : next()),
  * };
  */
 export type Plugin = {
@@ -457,12 +470,28 @@ export type Plugin = {
 	onShutdown?: () => void | Promise<void>;
 	/**
 	 * A value that this plugin's changes to a response depend on, such as the
-	 * env values it writes into each document. The server adds it to the ETag
-	 * of each static file that the request reaches after this plugin, so a 304
-	 * never keeps a response made with an old value. Return `undefined` when
-	 * the plugin changes nothing.
+	 * build ID it sends in a header. The server adds it to the ETag of each
+	 * static file that the request reaches after this plugin, so a 304 never
+	 * keeps a response made with an old value. Return `undefined` when the
+	 * plugin changes nothing.
 	 */
 	etagPart?: () => string | undefined;
+	/**
+	 * HTML for the head of a document, such as a `<script>` or a `<meta>` tag.
+	 * The server puts it directly before the first `</head>` of each HTML
+	 * document that this plugin's middleware and the later stages answer with,
+	 * prerendered or rendered. So the HTML of a later plugin comes first in
+	 * the document. Return `undefined` to add nothing.
+	 *
+	 * It runs for each request, before the later stages, so it reads the
+	 * request and not the response. The server does not escape the HTML. The
+	 * server removes the `Content-Length` of a document that gets it. A
+	 * prerendered page keeps an ETag, which changes with the HTML, and its
+	 * 304. A rendered document loses its ETag. A response with a
+	 * `Content-Encoding` or a `Content-Range` does not change, and a
+	 * prerendered page then loses its ETag.
+	 */
+	documentHead?: (document: { context: Context<AppServerEnv> }) => string | undefined;
 	/**
 	 * Never set it. Why: each function has a `name`, so without this field the
 	 * compiler takes a Hono middleware, or a plugin factory that the app did

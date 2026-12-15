@@ -296,8 +296,10 @@ describe("the node response writer", () => {
 		const { url, linesOf } = await serving({
 			plugins: [accessLog(), setsHeader("X-Hooked", "a\nb")],
 			routes: (app) => {
-				app.get("/download", (c) =>
-					c.body("file", 200, { "Content-Disposition": 'attachment; filename="a\u0001b.txt"' }),
+				app.get("/download", (context) =>
+					context.body("file", 200, {
+						"Content-Disposition": 'attachment; filename="a\u0001b.txt"',
+					}),
 				);
 			},
 		});
@@ -396,10 +398,10 @@ describe("the node response writer", () => {
 				}),
 			routes: (routed) => {
 				app = routed;
-				routed.get("/old", async (c) =>
+				routed.get("/old", async (context) =>
 					routed.fetch(
-						new Request(new URL("/new", c.req.url), { headers: c.req.raw.headers }),
-						c.env,
+						new Request(new URL("/new", context.req.url), { headers: context.req.raw.headers }),
+						context.env,
 					),
 				);
 			},
@@ -429,13 +431,13 @@ describe("the node response writer", () => {
 		const { url } = await serving({
 			trustForwardedProto: true,
 			routes: (app) => {
-				app.get("/form", (c) => {
-					const { incoming } = c.env;
+				app.get("/form", (context) => {
+					const { incoming } = context.env;
 					seen.push(
-						c.req.url,
+						context.req.url,
 						incoming instanceof Object && "url" in incoming ? String(incoming.url) : "",
 					);
-					return c.text("ok");
+					return context.text("ok");
 				});
 			},
 		});
@@ -459,9 +461,9 @@ describe("the node response writer", () => {
 	it("keeps the scheme of the socket without trustForwardedProto, and rejects a Host with a path", async () => {
 		const seen: string[] = [];
 		const routes = (app: AppServer) => {
-			app.get("/*", (c) => {
-				seen.push(c.req.url);
-				return c.text("ok");
+			app.get("/*", (context) => {
+				seen.push(context.req.url);
+				return context.text("ok");
 			});
 		};
 		const plain = await serving({ routes });
@@ -481,7 +483,7 @@ describe("the node response writer", () => {
 	it("answers an HTTP/1.0 request with no Host header, and a request with an empty Host, with the host localhost", async () => {
 		const { url } = await serving({
 			routes: (app) => {
-				app.get("/url", (c) => c.text(c.req.url));
+				app.get("/url", (context) => context.text(context.req.url));
 			},
 		});
 		const { port, hostname } = new URL(url);

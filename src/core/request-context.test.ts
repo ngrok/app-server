@@ -476,7 +476,7 @@ describe("appFetch", () => {
 			framework: async (request, context) => {
 				const { pathname } = new URL(request.url);
 				context.set("routePattern", pathname);
-				seen.push(requestContext()?.requestId);
+				seen.push(requestContext()?.requestId, context.get("mode"));
 				if (pathname === "/inner") {
 					return new Response("inner");
 				}
@@ -489,7 +489,7 @@ describe("appFetch", () => {
 		const response = await server.request("/outer", { headers: { "X-Request-Id": "outer-id" } });
 
 		await expect(response.text()).resolves.toBe("outer, inner");
-		expect(seen).toStrictEqual(["outer-id", "outer-id"]);
+		expect(seen).toStrictEqual(["outer-id", "production", "outer-id", "production"]);
 
 		const requestLines = lines.filter((line) => line.attributes["http.status_code"] != null);
 

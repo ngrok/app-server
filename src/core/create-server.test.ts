@@ -25,6 +25,7 @@ import { requestId } from "./plugins/request-id.js";
 import { runtimeEnv } from "./plugins/runtime-env.js";
 import { contentSecurityPolicy, securityHeaders } from "./plugins/security-headers.js";
 import { assets, prerendered as prerenderedPlugin } from "./plugins/static.js";
+import { streamingCompress } from "./plugins/streaming-compress.js";
 import { trailingSlash } from "./plugins/trailing-slash.js";
 import { host } from "../node/index.js";
 import { tcp } from "../node/tcp.js";
@@ -454,7 +455,7 @@ describe("createServer", () => {
 
 	it("answers a request that comes with no bindings, such as from `app.request`", async () => {
 		const app = createServer({ plugins: defaultPlugins(), logger: { log: () => {} } });
-		app.get("/api/status", (c) => c.json({ ok: true }));
+		app.get("/api/status", (context) => context.json({ ok: true }));
 
 		const response = await app.request("/api/status", { headers: { "X-Request-Id": "abc-123" } });
 
@@ -1190,7 +1191,8 @@ describe("defaultPlugins", () => {
 	it("gives the app's beforeStatic plugins the CSP nonce, and adds the headers to their responses", async () => {
 		const login: Plugin = {
 			name: "login",
-			middleware: async (c) => c.html(`<script nonce="${c.get("cspNonce") ?? ""}"></script>`, 401),
+			middleware: async (context) =>
+				context.html(`<script nonce="${context.get("cspNonce") ?? ""}"></script>`, 401),
 		};
 		const { request } = await testServer({
 			plugins: defaultPlugins({
@@ -1380,7 +1382,7 @@ describe("the pipeline", () => {
 
 	/**
 	 * A server with `requestId()`, `accessLog()`, and a plugin that records what
-	 * it sees after its `next()`: the status, and the message of `c.error`. The
+	 * it sees after its `next()`: the status, and the message of `context.error`. The
 	 * `plugins` come after them.
 	 */
 	async function pipeline({ plugins = [], ...rest }: Stages = {}) {
@@ -1420,6 +1422,9 @@ describe("the pipeline", () => {
 		}),
 		"the etagPart of a plugin": (fail) => ({
 			plugins: [{ name: "thrower", etagPart: () => fail() }],
+		}),
+		"the documentHead of a plugin": (fail) => ({
+			plugins: [{ name: "thrower", documentHead: () => fail() }],
 		}),
 		"a plugin after next()": (fail) => ({
 			plugins: [
@@ -2037,6 +2042,225 @@ describe("the pipeline", () => {
 		await expect(etag([part("two"), part("one"), prerenderedPlugin()])).resolves.not.toBe(oneTwo);
 		await expect(etag([part("one"), prerenderedPlugin(), part("two")])).resolves.toBe(one);
 		await expect(etag([prerenderedPlugin()])).resolves.not.toBe(one);
+	});
+
+	it("adds the documentHead of each plugin directly before </head>, so the HTML of a later plugin comes first, and leaves a request with no HTML alone", async () => {
+		const page = "<html><head><title>x</title></head><body></body></html>";
+		const head = (name: string): Plugin => ({
+			name,
+			documentHead: ({ context }) =>
+				context.req.header("X-Tools") == null ? undefined : `<meta name="${name}">`,
+		});
+		const { request } = await testServer({
+			plugins: [head("first"), head("second")],
+			render: async () =>
+				new Response(page, {
+					headers: {
+						"Content-Type": "text/html",
+						"Content-Length": String(page.length),
+						ETag: '"page"',
+					},
+				}),
+		});
+		const facts = async (response: Response) => [
+			await response.text(),
+			response.headers.get("Content-Length"),
+			response.headers.get("ETag"),
+		];
+
+		const changed = await request("/", { headers: { "X-Tools": "1" } });
+		const alone = await request("/");
+
+		// Why no length and no ETag: they are for the bytes of the page without the HTML.
+		await expect(facts(changed)).resolves.toStrictEqual([
+			'<html><head><title>x</title><meta name="second"><meta name="first"></head><body></body></html>',
+			null,
+			null,
+		]);
+		await expect(facts(alone)).resolves.toStrictEqual([page, String(page.length), '"page"']);
+	});
+
+	it("reads the header hook of a later stage for a page with a documentHead: it drops a length and an ETag from the hook, and keeps a part of a page as it is", async () => {
+		const page = "<html><head></head><body></body></html>";
+		const head: Plugin = { name: "head", documentHead: () => "<meta>" };
+		const later: Plugin = {
+			name: "later",
+			middleware: async (context, next) =>
+				withHeaderHook({
+					context,
+					next,
+					hook: (headers) => {
+						if (context.req.path === "/part") {
+							headers.set("Content-Range", `bytes 0-${page.length - 1}/${page.length}`);
+						} else {
+							headers.set("Content-Length", String(page.length));
+							headers.set("ETag", '"page"');
+						}
+					},
+				}),
+		};
+		const { request } = await testServer({
+			plugins: [head, later],
+			render: async () => new Response(page, { headers: { "Content-Type": "text/html" } }),
+		});
+
+		const whole = await request("/");
+		const part = await request("/part");
+
+		expect([
+			await whole.text(),
+			whole.headers.get("Content-Length"),
+			whole.headers.get("ETag"),
+		]).toStrictEqual(["<html><head><meta></head><body></body></html>", null, null]);
+		await expect(part.text()).resolves.toBe(page);
+	});
+
+	it("gives a file that is not HTML the same ETag when the documentHead changes with the request, and a page a new one", async () => {
+		let count = 0;
+		const counter: Plugin = {
+			name: "counter",
+			documentHead: () => {
+				count += 1;
+				return `<meta name="count" content="${count}">`;
+			},
+		};
+		const { request } = await testServer({
+			plugins: [counter, assets(), prerenderedPlugin()],
+			clientDirectory,
+			prerenderedPaths: ["/about"],
+		});
+		const again = async (path: string) => {
+			const etag = (await request(path)).headers.get("ETag") ?? "";
+			return (await request(path, { headers: { "If-None-Match": etag } })).status;
+		};
+
+		await expect(again("/assets/app-abc.js")).resolves.toBe(304);
+		await expect(again("/about")).resolves.toBe(200);
+	});
+
+	it("gives a prerendered page an ETag with the HTML of a documentHead when its static stage comes from another copy of the package", async () => {
+		// Why: an app can load two copies, such as a plugin bundle with its own copy of the package.
+		vi.resetModules();
+		const other = await import("./plugins/static.js");
+		const etag = async (html: string) => {
+			const { request } = await testServer({
+				plugins: [{ name: "head", documentHead: () => html }, other.prerendered()],
+				clientDirectory,
+				prerenderedPaths: ["/about"],
+			});
+			return (await request("/about")).headers.get("ETag");
+		};
+
+		expect(other.prerendered).not.toBe(prerenderedPlugin);
+		await expect(etag('<meta name="one">')).resolves.not.toBe(await etag('<meta name="two">'));
+	});
+
+	it("gives a prerendered page that a later stage compresses no ETag, because its ETag has the HTML of a documentHead that the page does not get", async () => {
+		const head: Plugin = { name: "head", documentHead: () => "<meta>" };
+		const gzip = { "Accept-Encoding": "gzip" };
+		const server = async (plugins: Plugin[]) =>
+			testServer({ plugins, clientDirectory, prerenderedPaths: ["/about"] });
+		const early = await server([head, streamingCompress(), prerenderedPlugin()]);
+		const late = await server([streamingCompress(), head, prerenderedPlugin()]);
+
+		const unchanged = await early.request("/about", { headers: gzip });
+		const changed = await late.request("/about", { headers: gzip });
+		const etag = changed.headers.get("ETag") ?? "";
+		const again = await late.request("/about", { headers: { ...gzip, "If-None-Match": etag } });
+
+		// Why no ETag: with it, the page without the HTML keeps a 304 after the plugin moves.
+		expect([
+			unchanged.headers.get("Content-Encoding"),
+			unchanged.headers.get("ETag"),
+		]).toStrictEqual(["gzip", null]);
+		expect([changed.headers.get("Content-Encoding"), etag === "", again.status]).toStrictEqual([
+			"gzip",
+			false,
+			304,
+		]);
+	});
+
+	it("keeps a response that is not HTML as it is when the only hook of the request would be the one of a documentHead", async () => {
+		// Why `Response.error()`: a copy of it throws, because its status is 0.
+		const { request } = await testServer({
+			plugins: [{ name: "head", documentHead: () => "<meta>" }],
+			render: async () => Response.error(),
+		});
+
+		expect((await request("/")).type).toBe("error");
+	});
+
+	it("answers with the app's onError when a documentHead in JavaScript is async, and handles its rejection", async () => {
+		// Why the cast: the type rejects an async `documentHead`, but a build can skip the type check.
+		const asyncHead = (async () => {
+			throw new Error("rejected");
+		}) as unknown as NonNullable<Plugin["documentHead"]>;
+		const { request, lines } = await testServer({
+			plugins: [{ name: "head", documentHead: asyncHead }],
+			render: async () =>
+				new Response("<html><head></head></html>", { headers: { "Content-Type": "text/html" } }),
+		});
+
+		const response = await request("/");
+
+		expect([response.status, (await response.text()).includes("[object Promise]")]).toStrictEqual([
+			500,
+			false,
+		]);
+		expect(JSON.stringify(lines)).toContain("documentHead");
+	});
+
+	it("gives a request with a documentHead and no answer the answer of the app's onError", async () => {
+		const { request } = await testServer({
+			plugins: [
+				{ name: "head", documentHead: () => "<meta>" },
+				{
+					name: "forgetful",
+					middleware: async (context) => {
+						context.header("Content-Type", "text/html");
+					},
+				},
+			],
+		});
+
+		expect((await request("/")).status).toBe(500);
+	});
+
+	it("gives each stage the mode of the server on the context", async () => {
+		const modes: unknown[] = [];
+		const reads: Plugin = {
+			name: "reads",
+			middleware: async (context, next) => {
+				modes.push(context.get("mode"));
+				await next();
+			},
+		};
+		const logger = { log: () => {} };
+		const development = createServer({ plugins: [reads, assets()], logger });
+		await serverInternals(development)?.prepare({
+			...(await productionSetup({ logger })),
+			mode: "development",
+			devServer: async (_context, next) => next(),
+			prerenderedPaths: [],
+		});
+		const { request } = await testServer({ plugins: [reads] });
+		// Why no `assets()`: the setup of development then fails, and the mode must stay as it was.
+		const failed = createServer({ plugins: [reads], logger });
+
+		await expect(
+			serverInternals(failed)?.prepare({
+				...(await productionSetup({ logger })),
+				mode: "development",
+				devServer: async (_context, next) => next(),
+				prerenderedPaths: [],
+			}),
+		).rejects.toThrow("No plugin runs the dev server");
+
+		await request("/");
+		await development.request("/", undefined, { framework: stubFramework() });
+		await failed.request("/", undefined, { framework: stubFramework() });
+
+		expect(modes).toStrictEqual(["production", "development", "production"]);
 	});
 
 	const withEdge: { what: string; stages: Stages; answer: [number, string]; logged: unknown[] }[] =

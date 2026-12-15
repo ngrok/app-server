@@ -584,7 +584,7 @@ describe("streamingCompress", () => {
 		if (plugin.middleware != null) {
 			app.use(plugin.middleware);
 		}
-		app.get("/", (c) => c.html(`<p>${"hi ".repeat(500)}</p>`));
+		app.get("/", (context) => context.html(`<p>${"hi ".repeat(500)}</p>`));
 
 		const response = await app.request("/", { headers: { "Accept-Encoding": "gzip" } });
 

@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import { testServer } from "../../test-server.js";
 import type { Plugin } from "../types.js";
 import { runtimeEnv } from "./runtime-env.js";
 import { prerendered } from "./static.js";
+import { streamingCompress } from "./streaming-compress.js";
 
 const clientDirectory = mkdtempSync(join(tmpdir(), "app-server-runtime-env-"));
 writeFileSync(join(clientDirectory, "index.html"), "<html><head></head><body>page</body></html>");
@@ -91,6 +93,29 @@ describe("runtimeEnv", () => {
 			String.raw`<html><head><title>é</title><script id="app-server-public-env" type="application/json">{"PUBLIC_API_URL":"https://api.example.com/\u003c/script>"}</script></head><body>page</body></html>`,
 		);
 		expect(response.headers.get("Content-Length")).toBeNull();
+	});
+
+	it("puts the public values in a page that an earlier stage compresses, also after a plugin with a documentHead before that stage", async () => {
+		const page = (head: string) =>
+			`<html><head>${head}</head><body>${"page ".repeat(300)}</body></html>`;
+		const tools: Plugin = { name: "tools", documentHead: () => '<meta name="tools">' };
+		const env = runtimeEnv(z.object({ PUBLIC_NAME: z.string() }), {
+			source: { PUBLIC_NAME: "app" },
+		});
+		const { request } = await testServer({
+			plugins: [tools, streamingCompress(), env],
+			render: async () => new Response(page(""), { headers: { "Content-Type": "text/html" } }),
+		});
+
+		const response = await request("/", { headers: { "Accept-Encoding": "gzip" } });
+		const html = gunzipSync(new Uint8Array(await response.arrayBuffer())).toString();
+
+		// Why no tools: the stage of `tools` comes before the compression, so it gets an encoded body.
+		expect(html).toBe(
+			page(
+				'<script id="app-server-public-env" type="application/json">{"PUBLIC_NAME":"app"}</script>',
+			),
+		);
 	});
 
 	it("reads nothing from a document that an outer stage drops", async () => {
