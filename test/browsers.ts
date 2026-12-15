@@ -1,6 +1,7 @@
 // Checks the client error reports in real browsers: Chromium, Firefox, and WebKit. Each browser
 // writes a stack in its own format, and only a browser runs the inline script before the chunks of
-// the app. Run `pnpm run build` and `pnpm exec playwright install chromium firefox webkit` first.
+// the app. It also checks that React hydrates a document with the HTML of a `documentHead` in it.
+// Run `pnpm run build` and `pnpm exec playwright install chromium firefox webkit` first.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -89,19 +90,23 @@ async function check(name: string, type: BrowserType, base: string): Promise<voi
 				(event.frames[0]?.line ?? 0) > 0,
 				`${name} ${expected.page}: the first frame has a line`,
 			);
+			// Why: the fixture adds HTML to the head of each document with a `documentHead`. React
+			// reports a hydration error as a recoverable error, and the client entry keeps each of them
+			// in a list. Why after the event: each page reports its event after it hydrates. The client
+			// entry does not run on `/chunk`, so that page has no list.
+			// oxlint-disable-next-line no-await-in-loop -- as above.
+			const head = await page.evaluate(() => ({
+				kept: document.head.querySelector('meta[name="fixture-head"]') != null,
+				recoverable: JSON.stringify(Reflect.get(globalThis, "recoverableErrors") ?? []),
+			}));
+			assert.ok(head.kept, `${name} ${expected.page}: the head keeps the HTML of the documentHead`);
+			assert.equal(
+				head.recoverable,
+				"[]",
+				`${name} ${expected.page}: React hydrates the page with no error`,
+			);
 		}
 		assert.deepEqual([...new Set(posts)], ["/_x"], `${name}: each report goes to the one path`);
-		// Why: the fixture adds HTML to the head of each document with a `documentHead`. React reports
-		// a hydration error as a recoverable error, so no such report means that the pages hydrate.
-		assert.ok(
-			await page.evaluate(() => document.querySelector('meta[name="fixture-head"]') != null),
-			`${name}: the page keeps the HTML of the documentHead after hydration`,
-		);
-		assert.deepEqual(
-			(await sinkEvents(base)).filter(({ source }) => source === "recoverable"),
-			[],
-			`${name}: React hydrates each page with no error`,
-		);
 		process.stdout.write(`ok ${name}\n`);
 	} finally {
 		await browser.close();

@@ -2180,6 +2180,36 @@ describe("the pipeline", () => {
 		]);
 	});
 
+	it("keeps a response that is not HTML as it is when the only hook of the request would be the one of a documentHead", async () => {
+		// Why `Response.error()`: a copy of it throws, because its status is 0.
+		const { request } = await testServer({
+			plugins: [{ name: "head", documentHead: () => "<meta>" }],
+			render: async () => Response.error(),
+		});
+
+		expect((await request("/")).type).toBe("error");
+	});
+
+	it("answers with the app's onError when a documentHead in JavaScript is async, and handles its rejection", async () => {
+		// Why the cast: the type rejects an async `documentHead`, but a build can skip the type check.
+		const asyncHead = (async () => {
+			throw new Error("rejected");
+		}) as unknown as NonNullable<Plugin["documentHead"]>;
+		const { request, lines } = await testServer({
+			plugins: [{ name: "head", documentHead: asyncHead }],
+			render: async () =>
+				new Response("<html><head></head></html>", { headers: { "Content-Type": "text/html" } }),
+		});
+
+		const response = await request("/");
+
+		expect([response.status, (await response.text()).includes("[object Promise]")]).toStrictEqual([
+			500,
+			false,
+		]);
+		expect(JSON.stringify(lines)).toContain("documentHead");
+	});
+
 	it("gives a request with a documentHead and no answer the answer of the app's onError", async () => {
 		const { request } = await testServer({
 			plugins: [

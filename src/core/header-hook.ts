@@ -143,6 +143,41 @@ export function withBuiltInHeaderHook({ context, next, hook }: HeaderHookOptions
 	return next();
 }
 
+/**
+ * Keeps the place of a stage among the header hooks of the request. Call it
+ * before `next()`. The function that it gives adds a hook at that place
+ * after `next()`, so the hook runs after the hook of each later stage, as
+ * with {@link withBuiltInHeaderHook}. The hook must keep the body that a
+ * stage picked, as that function says.
+ *
+ * Why: a stage that changes few responses, as the stage of a `documentHead`
+ * does, then adds no hook to each other response. A response with no hook
+ * needs no copy. Outside an app server, the function runs the hook at once.
+ *
+ * @example
+ * const addHook = builtInHeaderHookPlace(context);
+ * await next();
+ * if (context.res.headers.get("Content-Type") === "text/html") {
+ * 	addHook((headers) => {
+ * 		headers.delete("Content-Length");
+ * 	});
+ * }
+ */
+export function builtInHeaderHookPlace(context: Context<AppServerEnv>): (hook: HeaderHook) => void {
+	const server: Context<ServerEnv> = context;
+	const hooks: HookList | undefined = server.get("headerHooks");
+	if (hooks == null) {
+		return (hook) => {
+			hook(responseHeaders(context));
+		};
+	}
+	const place = hooks.length;
+	return (hook) => {
+		hooks.builtIn = (hooks.builtIn ?? 0) + 1;
+		hooks.splice(place, 0, hook);
+	};
+}
+
 /** {@link withHeaderHook} outside an app server, such as in a plain Hono app, where nothing runs the hook later. */
 async function hookAfter({ context, next, hook }: HeaderHookOptions): Promise<void> {
 	await next();

@@ -1,10 +1,10 @@
 import type { Context, MiddlewareHandler, Next } from "hono";
 import {
 	bodyHooks,
+	builtInHeaderHookPlace,
 	headerList,
 	hookedView,
 	replaceResponse,
-	withBuiltInHeaderHook,
 	writableHeaders,
 } from "./header-hook.js";
 import { addsToPages } from "./static-files.js";
@@ -206,19 +206,10 @@ async function withHead({
 	// Why before `next()`: the static stages then send an HTML file as it is on disk, not its
 	// compressed copy, with an ETag that has the HTML. So a 304 never keeps a page with other HTML.
 	addsToPages(server, head.html);
-	/** The headers for the bytes before the HTML, when the stage added the HTML. */
-	let stale: readonly string[] = [];
-	// Why a hook too: the hook of a later stage runs after the code below, and can set the length or
-	// the ETag of the bytes before the HTML again.
-	await withBuiltInHeaderHook({
-		context,
-		next,
-		hook: (headers) => {
-			for (const name of stale) {
-				headers.delete(name);
-			}
-		},
-	});
+	// Why only the place now, and the hook later: a response that the stage does not change then
+	// gets no hook from it, and a response with no hook needs no copy.
+	const addHook = builtInHeaderHookPlace(context);
+	await next();
 	// Why: a read of `context.res` gives a request with no answer an empty response, and the server
 	// then does not see that the request has none.
 	if (!context.finalized) {
@@ -235,6 +226,8 @@ async function withHead({
 		keepsBytes(response.headers) ||
 		(hooks != null && keepsBytes(hookedView(hooks, headerList(response.headers))));
 	const fromFile = context.get("staticDocument") != null;
+	/** The headers for the bytes before the HTML. */
+	let stale: readonly string[];
 	if (kept) {
 		if (!fromFile) {
 			return;
@@ -259,6 +252,13 @@ async function withHead({
 	for (const name of stale) {
 		headers.delete(name);
 	}
+	// Why a hook too: the hook of a later stage runs after the code above, and can set the length or
+	// the ETag of the bytes before the HTML again.
+	addHook((hooked) => {
+		for (const name of stale) {
+			hooked.delete(name);
+		}
+	});
 }
 
 /**
@@ -283,9 +283,17 @@ export function documentHeadStage(
 	let last: HeadHtml | undefined;
 	// oxlint-disable-next-line typescript/promise-function-async -- a request that gets no HTML then pays no promise for this stage.
 	return (context, next) => {
-		const html = documentHead({ context });
+		// Why `unknown`: the type says a string, but a build can skip the type check, as Vite's does.
+		const html: unknown = documentHead({ context });
 		if (html == null || html === "") {
 			return next();
+		}
+		if (typeof html !== "string") {
+			// Why the handler: the rejection of an async `documentHead` then ends no process.
+			Promise.resolve(html).catch(() => {});
+			throw new TypeError(
+				"A documentHead returned a value that is not a string, such as the promise of an async function. It must return the HTML as a string, or undefined.",
+			);
 		}
 		if (last?.html !== html) {
 			last = { html, bytes: encoder.encode(html) };
