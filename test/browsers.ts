@@ -23,15 +23,28 @@ type SinkEvent = {
 };
 
 /** What the sink must get for one page of the fixture. */
-type Expected = { page: string; message: string; source: string; route?: string };
+type Expected = {
+	page: string;
+	message: string;
+	source: string;
+	route?: string;
+	/** Whether the client entry runs on the page, so React hydrates it. */
+	hydrates: boolean;
+};
 
 const pages: Expected[] = [
 	// The client entry does not run on this page, so only the inline script can report.
-	{ page: "/chunk", message: "chunk failed", source: "error" },
+	{ page: "/chunk", message: "chunk failed", source: "error", hydrates: false },
 	// The error boundary of the router catches this error, so only the hooks can report.
-	{ page: "/render/42", message: "render failed", source: "router", route: "/render/:id" },
-	{ page: "/timer", message: "timer failed", source: "error" },
-	{ page: "/rejection", message: "rejection failed", source: "unhandledrejection" },
+	{
+		page: "/render/42",
+		message: "render failed",
+		source: "router",
+		route: "/render/:id",
+		hydrates: true,
+	},
+	{ page: "/timer", message: "timer failed", source: "error", hydrates: true },
+	{ page: "/rejection", message: "rejection failed", source: "unhandledrejection", hydrates: true },
 ];
 
 /** The events that the sink of the fixture got. */
@@ -92,18 +105,19 @@ async function check(name: string, type: BrowserType, base: string): Promise<voi
 			);
 			// Why: the fixture adds HTML to the head of each document with a `documentHead`. React
 			// reports a hydration error as a recoverable error, and the client entry keeps each of them
-			// in a list. Why after the event: each page reports its event after it hydrates. The client
-			// entry does not run on `/chunk`, so that page has no list.
+			// in a list. Why after the event: each page reports its event after it hydrates. Why `null`
+			// for a page with no list: a page that hydrates must have the list, so a client entry that
+			// keeps no list fails the check.
 			// oxlint-disable-next-line no-await-in-loop -- as above.
 			const head = await page.evaluate(() => ({
 				kept: document.head.querySelector('meta[name="fixture-head"]') != null,
-				recoverable: JSON.stringify(Reflect.get(globalThis, "recoverableErrors") ?? []),
+				recoverable: JSON.stringify(Reflect.get(globalThis, "recoverableErrors") ?? null),
 			}));
 			assert.ok(head.kept, `${name} ${expected.page}: the head keeps the HTML of the documentHead`);
 			assert.equal(
 				head.recoverable,
-				"[]",
-				`${name} ${expected.page}: React hydrates the page with no error`,
+				expected.hydrates ? "[]" : "null",
+				`${name} ${expected.page}: the list of the hydration errors of the page`,
 			);
 		}
 		assert.deepEqual([...new Set(posts)], ["/_x"], `${name}: each report goes to the one path`);
