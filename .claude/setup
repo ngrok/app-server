@@ -31,13 +31,13 @@ step "mise run setup" mise run setup
 # `pnpm run test:browsers` needs Chromium, Firefox, and WebKit. Install them here so that the
 # snapshot keeps them. Why the check: setup also runs on a branch that has no Playwright.
 install_playwright() {
-	if [ ! -d node_modules/playwright ]; then
+	if [ ! -d packages/app-server/node_modules/playwright ]; then
 		echo "Playwright is not a dependency of this branch."
 		return
 	fi
 	local browsers="chromium firefox webkit" dirs dir
 	# shellcheck disable=SC2086 # Why: each browser is one argument.
-	dirs="$(mise x -- pnpm exec playwright install --dry-run ${browsers} | awk '/Install location:/ { print $3 }')"
+	dirs="$(mise x -- pnpm --filter @ngrok/app-server exec playwright install --dry-run ${browsers} | awk '/Install location:/ { print $3 }')"
 	if [ -z "${dirs}" ]; then
 		echo "app-server: playwright install --dry-run printed no install locations" >&2
 		return 1
@@ -45,7 +45,7 @@ install_playwright() {
 	for dir in ${dirs}; do
 		if [ ! -f "${dir}/INSTALLATION_COMPLETE" ]; then
 			# shellcheck disable=SC2086 # Why: each browser is one argument.
-			mise x -- pnpm exec playwright install --with-deps ${browsers}
+			mise x -- pnpm --filter @ngrok/app-server exec playwright install --with-deps ${browsers}
 			return
 		fi
 	done

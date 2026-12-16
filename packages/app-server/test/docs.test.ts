@@ -87,9 +87,10 @@ describe("the repo prose", () => {
 		const docs = [
 			"AGENTS.md",
 			"README.md",
-			...readdirSync(join(root, ".changeset"))
+			// Why up two levels: the workspace keeps one `.changeset/` folder at the repo root.
+			...readdirSync(join(root, "../../.changeset"))
 				.filter((name) => name.endsWith(".md"))
-				.map((name) => join(".changeset", name)),
+				.map((name) => join("../../.changeset", name)),
 		];
 		const found = docs.flatMap((doc) =>
 			withoutFences(read(doc))

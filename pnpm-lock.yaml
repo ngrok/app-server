@@ -7,10 +7,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      '@hono/node-server':
-        specifier: 2.1.11
-        version: 2.1.11(hono@4.13.24)
     devDependencies:
       '@changesets/changelog-github':
         specifier: 2.0.1
@@ -21,6 +17,16 @@ importers:
       '@changesets/parse':
         specifier: 1.1.0
         version: 1.1.0
+      oxfmt:
+        specifier: 0.82.0
+        version: 0.82.0
+
+  packages/app-server:
+    dependencies:
+      '@hono/node-server':
+        specifier: 2.1.11
+        version: 2.1.11(hono@4.13.24)
+    devDependencies:
       '@fixture/cjs-greeting':
         specifier: link:test/fixtures/cjs-greeting
         version: link:test/fixtures/cjs-greeting
@@ -48,9 +54,6 @@ importers:
       hono:
         specifier: 4.13.24
         version: 4.13.24
-      oxfmt:
-        specifier: 0.82.0
-        version: 0.82.0
       oxlint:
         specifier: 1.97.0
         version: 1.97.0(oxlint-tsgolint@7.0.2009)
@@ -1219,6 +1222,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:

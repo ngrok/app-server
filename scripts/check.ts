@@ -1,16 +1,16 @@
 // Runs each check that the changes since the base need, and fails when one fails.
 //
-// - `node scripts/check.ts` formats the code, then runs lint, typecheck, the tests, and the
-//   checks that the changed files need: the runtime check and the browser check.
+// - `node scripts/check.ts` formats the code, then runs lint, typecheck, and the tests of each
+//   changed package, and the checks that the changed files need: app-server's runtime check and
+//   browser check.
 // - `node scripts/check.ts --changeset-only --base <ref>` checks only the changesets. CI runs it.
 // - `--no-readme` skips the README check, for a change that alters no documented behavior.
 //
 // Why one command: a check that runs on its own beats a doc that lists when to run it.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { parseChangesetFile } from "@changesets/parse";
-import packageJson from "../package.json" with { type: "json" };
 
 const { values: options } = parseArgs({
 	options: {
@@ -30,6 +30,18 @@ function gitLines(args: string[]): string[] {
 	return run.stdout.split("\n").filter((line) => line !== "");
 }
 
+/** The name of each workspace package, by its directory under `packages/`. */
+const packageNames = new Map(
+	readdirSync("packages", { withFileTypes: true })
+		.filter((entry) => entry.isDirectory() && existsSync(`packages/${entry.name}/package.json`))
+		.map((entry) => {
+			const { name } = JSON.parse(readFileSync(`packages/${entry.name}/package.json`, "utf8")) as {
+				name: string;
+			};
+			return [entry.name, name] as const;
+		}),
+);
+
 // Why no fallback to `HEAD`: it would skip each commit of the branch and pass.
 const base = options.base ?? gitLines(["merge-base", "HEAD", "origin/main"])[0] ?? "HEAD";
 const untracked = gitLines(["ls-files", "--others", "--exclude-standard"]);
@@ -39,6 +51,12 @@ const added = new Set([
 	...gitLines(["diff", "--name-only", "--no-renames", "--diff-filter=A", base]),
 	...untracked,
 ]);
+
+/** The changed files under `packages/<directory>/`, with that prefix removed. */
+function changedIn(directory: string): string[] {
+	const prefix = `packages/${directory}/`;
+	return changed.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+}
 
 /** True when `path` is a file that `@changesets/read` reads as a changeset. */
 function isChangeset(path: string): boolean {
@@ -50,88 +68,125 @@ function isChangeset(path: string): boolean {
 	);
 }
 
+/** The package names that the changeset at `path` releases, or a problem when it does not parse. */
+function releases(path: string): { names: string[]; problems: string[] } {
+	try {
+		const parsed = parseChangesetFile(readFileSync(path, "utf8")).releases;
+		return {
+			names: parsed.map((release) => release.name),
+			problems: parsed.flatMap((release) => {
+				// Why: the release job fails on a package that is not in the workspace.
+				if (![...packageNames.values()].includes(release.name)) {
+					return [`${path} names \`${release.name}\`, which is not a workspace package.`];
+				}
+				// Why: each package is 0.x, so a breaking change is a `minor`. A `major` would publish 1.0.
+				return release.type === "major"
+					? [`${path} is a \`major\`. In 0.x, a breaking change is a \`minor\`.`]
+					: [];
+			}),
+		};
+	} catch (error) {
+		return { names: [], problems: [`${path} does not parse: ${String(error)}`] };
+	}
+}
+
 /** Each problem with the changesets of the changes, such as a missing one. */
 function changesetProblems(): string[] {
 	const changesets = changed.filter((path) => isChangeset(path) && existsSync(path));
-	const published = changed.filter((path) => path.startsWith("src/") && !path.endsWith(".test.ts"));
+	const read = new Map(changesets.map((path) => [path, releases(path)]));
 	const problems: string[] = [];
-	// Why an empty changeset counts: `pnpm changeset --empty` marks a change with no release.
-	if (published.length > 0 && !changesets.some((path) => added.has(path))) {
-		problems.push(
-			`${published.join(", ")} change the package, so add a changeset: \`pnpm changeset\`.`,
+	for (const [directory, name] of packageNames) {
+		const published = changedIn(directory).filter(
+			(path) => path.startsWith("src/") && !path.endsWith(".test.ts"),
 		);
+		// Why an empty changeset counts: `pnpm changeset --empty` marks a change with no release.
+		const covered = changesets.some((path) => {
+			const names = read.get(path)?.names ?? [];
+			return added.has(path) && (names.length === 0 || names.includes(name));
+		});
+		if (published.length > 0 && !covered) {
+			problems.push(
+				`${published.length} files in packages/${directory}/src change \`${name}\`, such as packages/${directory}/${published[0] ?? ""}, so add a changeset that names it: \`pnpm changeset\`.`,
+			);
+		}
 	}
 	// Why each changed changeset, and not only a new one: an edit can turn a `patch` into a `major`.
-	return [...problems, ...changesets.flatMap((path) => bumpProblems(path))];
-}
-
-/** Each problem with the bump of the changeset at `path`. */
-function bumpProblems(path: string): string[] {
-	try {
-		const { releases } = parseChangesetFile(readFileSync(path, "utf8"));
-		return releases.flatMap((release) => {
-			// Why: the release job fails on a package that is not in the workspace.
-			if (release.name !== packageJson.name) {
-				return [`${path} names \`${release.name}\`, not \`${packageJson.name}\`.`];
-			}
-			// Why: the package is 0.x, so a breaking change is a `minor`. A `major` would publish 1.0.
-			return release.type === "major"
-				? [`${path} is a \`major\`. In 0.x, a breaking change is a \`minor\`.`]
-				: [];
-		});
-	} catch (error) {
-		return [`${path} does not parse: ${String(error)}`];
-	}
+	return [...problems, ...[...read.values()].flatMap((result) => result.problems)];
 }
 
 /**
- * A problem when the changes edit a JSDoc in `src/` and not the README. Why a JSDoc: a change to a
- * contract changes its JSDoc, and the README documents each contract for the app developer. Each
- * feature and fix in the history of this repo that edited a JSDoc also edited the README.
+ * A problem when the changes edit a JSDoc in a package's `src/` and not its README. Why a JSDoc: a
+ * change to a contract changes its JSDoc, and the README documents each contract for the app
+ * developer. Each feature and fix in the history of app-server that edited a JSDoc also edited the
+ * README.
  */
-function readmeProblem(): string | undefined {
-	if (options["no-readme"] || changed.includes("README.md")) {
-		return undefined;
+function readmeProblems(): string[] {
+	if (options["no-readme"]) {
+		return [];
 	}
-	const sources = changed.filter((path) => /^src\/.*(?<!\.test)\.ts$/u.test(path));
-	if (sources.length === 0) {
-		return undefined;
-	}
-	const diff = gitLines(["diff", base, "--", ...sources]).join("\n");
-	const unseen = sources.filter((path) => added.has(path) && !diff.includes(`b/${path}`));
-	// Why the opener too: a one-line JSDoc, such as `/** A log level. */`, has no `*` line.
-	const jsdoc =
-		/^[+-][ \t]*(?:\/\*\*|\*(?: |\/|$))/mu.test(diff) ||
-		unseen.some((path) => /^\s*\/\*\*/mu.test(readFileSync(path, "utf8")));
-	return jsdoc
-		? `The changes to ${sources.join(", ")} edit a JSDoc, so update the README section that documents it. If the change alters no documented behavior, run with \`--no-readme\`.`
-		: undefined;
+	return [...packageNames.keys()].flatMap((directory) => {
+		const files = changedIn(directory);
+		if (files.includes("README.md")) {
+			return [];
+		}
+		const sources = files
+			.filter((path) => /^src\/.*(?<!\.test)\.ts$/u.test(path))
+			.map((path) => `packages/${directory}/${path}`);
+		if (sources.length === 0) {
+			return [];
+		}
+		const diff = gitLines(["diff", base, "--", ...sources]).join("\n");
+		const unseen = sources.filter((path) => added.has(path) && !diff.includes(`b/${path}`));
+		// Why the opener too: a one-line JSDoc, such as `/** A log level. */`, has no `*` line.
+		const jsdoc =
+			/^[+-][ \t]*(?:\/\*\*|\*(?: |\/|$))/mu.test(diff) ||
+			unseen.some((path) => /^\s*\/\*\*/mu.test(readFileSync(path, "utf8")));
+		return jsdoc
+			? [
+					`The changes to ${sources.join(", ")} edit a JSDoc, so update the section of packages/${directory}/README.md that documents it. If the change alters no documented behavior, run with \`--no-readme\`.`,
+				]
+			: [];
+	});
 }
 
-/** Each pnpm script to run, in order, for the changed files. */
-function scripts(): string[] {
-	const all = ["fmt", "lint", "typecheck", "test"];
-	// Why these paths: a listener, shutdown, a stream, the CLI, and the build act differently on
-	// Node.js, Bun, and Deno, and only the built CLI shows it.
-	const runtimes = changed.some((path) =>
-		/^(?:src\/(?:node|cli|vercel|vite|react-router|tanstack-start)\/|src\/core\/(?:create-server|entry|shutdown|compression|event-stream|response-edge|plugins\/(?:streaming-compress|body-limit))|test\/(?:runtimes|harness|fixtures\/)|tsdown\.config|package\.json|mise\.)/u.test(
-			path,
-		),
-	);
-	// Why: each browser has its own stack format, and only a real browser shows it.
-	const browsers = changed.some((path) =>
-		/^(?:src\/client\/(?:client-errors|browser|index)|src\/core\/(?:client-error-report|plugins\/errors)|test\/(?:browsers|harness|fixtures\/client-errors\/))/u.test(
-			path,
-		),
-	);
-	if (runtimes || browsers) {
-		all.push("build");
-	}
-	if (runtimes) {
-		all.push("test:runtimes");
-	}
-	if (browsers) {
-		all.push("test:browsers");
+/** Each command to run, in order, for the changed files. */
+function commands(): string[][] {
+	// Why each package on a root change: the toolchain, the lockfile, and CI reach each package.
+	const root = changed.some((path) => !path.startsWith("packages/") && !isChangeset(path));
+	const all: string[][] = [["pnpm", "run", "fmt"]];
+	for (const [directory, name] of packageNames) {
+		const files = changedIn(directory);
+		if (!root && files.length === 0) {
+			continue;
+		}
+		const scripts = ["lint", "typecheck", "test"];
+		if (directory === "app-server") {
+			// Why these paths: a listener, shutdown, a stream, the CLI, and the build act differently
+			// on Node.js, Bun, and Deno, and only the built CLI shows it.
+			const runtimes =
+				changed.some((path) => /^(?:package\.json|mise\.)/u.test(path)) ||
+				files.some((path) =>
+					/^(?:src\/(?:node|cli|vercel|vite|react-router|tanstack-start)\/|src\/core\/(?:create-server|entry|shutdown|compression|event-stream|response-edge|plugins\/(?:streaming-compress|body-limit))|test\/(?:runtimes|harness|fixtures\/)|tsdown\.config|package\.json)/u.test(
+						path,
+					),
+				);
+			// Why: each browser has its own stack format, and only a real browser shows it.
+			const browsers = files.some((path) =>
+				/^(?:src\/client\/(?:client-errors|browser|index)|src\/core\/(?:client-error-report|plugins\/errors)|test\/(?:browsers|harness|fixtures\/client-errors\/))/u.test(
+					path,
+				),
+			);
+			if (runtimes || browsers) {
+				scripts.push("build");
+			}
+			if (runtimes) {
+				scripts.push("test:runtimes");
+			}
+			if (browsers) {
+				scripts.push("test:browsers");
+			}
+		}
+		all.push(...scripts.map((script) => ["pnpm", "--filter", name, "run", script]));
 	}
 	return all;
 }
@@ -142,15 +197,15 @@ for (const problem of changesetProblems()) {
 	failed.push("changeset");
 }
 if (!options["changeset-only"]) {
-	const problem = readmeProblem();
-	if (problem != null) {
+	for (const problem of readmeProblems()) {
 		process.stderr.write(`✗ README: ${problem}\n`);
 		failed.push("README");
 	}
-	for (const script of scripts()) {
-		process.stdout.write(`\n▶ pnpm run ${script}\n`);
-		if (spawnSync("pnpm", ["run", script], { stdio: "inherit" }).status !== 0) {
-			failed.push(script);
+	for (const [command, ...args] of commands()) {
+		const line = [command, ...args].join(" ");
+		process.stdout.write(`\n▶ ${line}\n`);
+		if (spawnSync(command ?? "", args, { stdio: "inherit" }).status !== 0) {
+			failed.push(line);
 		}
 	}
 }
