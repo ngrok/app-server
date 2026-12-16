@@ -5,12 +5,29 @@ import {
 	constants,
 	createDeflateRaw,
 	gunzipSync,
+	gzipSync,
 } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { brotliStream, gzipStream, waitsForZlib } from "./compress.js";
 
+/** The CPUs of the process, as `compress.js` reads them when it loads. */
+const cpus = vi.hoisted(() => ({ count: 1 }));
+
+// Why 1: only a process with one CPU compresses a small page in a synchronous call.
+vi.mock(import("node:os"), async (importOriginal) => ({
+	...(await importOriginal()),
+	availableParallelism: () => cpus.count,
+}));
+
 const encoder = new TextEncoder();
-const page = encoder.encode("<li>a row of a page</li>".repeat(300));
+/** Why 16.8 KB: a page over 12 KiB takes a pooled zlib stream, not one synchronous call. */
+const page = encoder.encode("<li>a row of a page</li>".repeat(700));
+/** The parameters of a brotli stream for a body up to 256 KiB. */
+const brotliParams = {
+	[constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+	[constants.BROTLI_PARAM_QUALITY]: 4,
+	[constants.BROTLI_PARAM_LGWIN]: 18,
+};
 
 /** A source that gives one chunk on each pull, so each chunk is one zlib write. */
 function pulled(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -57,6 +74,29 @@ function queued(chunk: Uint8Array): ReadableStream<Uint8Array> {
 
 async function bytes(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
 	return Buffer.from(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Whether the first read of `stream` gives its chunk before the event loop
+ * turns. A zlib stream gets its output from a thread of the pool, which takes
+ * a turn. It rejects when the read gives no chunk.
+ */
+async function readsInTurn(stream: ReadableStream<Uint8Array>): Promise<boolean> {
+	let ticked = false;
+	const read = (async () => {
+		const { value } = await stream.getReader().read();
+		return { value, inTurn: !ticked };
+	})();
+	// Why a tick: Node.js runs it after the last microtask, and before the event loop turns.
+	await new Promise((resolve) => {
+		process.nextTick(resolve);
+	});
+	ticked = true;
+	const { value, inTurn } = await read;
+	if (value == null) {
+		throw new Error("The stream gave no chunk.");
+	}
+	return inTurn;
 }
 
 /** `size` random bytes, the same on each run. With `high`, each is from 0x80 to 0xff, so none matches ASCII text. */
@@ -107,7 +147,7 @@ describe("gzipStream", () => {
 		// Why these bytes: the streamed body has a write boundary at offset 3000. Its next write
 		// starts with "Z", the byte of the earlier body at offset 3000, and later repeats the 4
 		// bytes at 2997. A zlib stream that kept the earlier body would find that match through it.
-		const earlier = encoder.encode(`${".".repeat(3000)}Z${".".repeat(5191)}`);
+		const earlier = encoder.encode(`${".".repeat(3000)}Z${".".repeat(13_383)}`);
 		const first = encoder.encode(`${"a".repeat(2997)}#Q~`);
 		const second = encoder.encode(`Z${"b".repeat(200)}#Q~Z${"b".repeat(51)}`);
 		const alone = await bytes(gzipStream(pulled([first, second])));
@@ -174,7 +214,7 @@ describe("gzipStream", () => {
 		// match. zlib hashes 4 bytes at the last 3, so it reads the byte after the end. A stream that
 		// kept a longer body with "W" there would find the match.
 		const body = Buffer.concat([
-			seededBytes(1500, 1, { high: true }),
+			seededBytes(13_000, 1, { high: true }),
 			Buffer.from("XYZW"),
 			seededBytes(600, 2, { high: true }),
 			Buffer.from("XYZ"),
@@ -219,9 +259,48 @@ describe("gzipStream", () => {
 			expect(after.equals(alone)).toBe(true);
 		}
 	});
+
+	it("sends a small page through a zlib stream when the process has 2 CPUs", async () => {
+		const small = page.subarray(0, 4096);
+		cpus.count = 2;
+		onTestFinished(() => {
+			cpus.count = 1;
+		});
+		vi.resetModules();
+		const streams = await import("./compress.js");
+
+		await expect(readsInTurn(streams.gzipStream(queued(small)))).resolves.toBe(false);
+		await expect(readsInTurn(streams.brotliStream(queued(small)))).resolves.toBe(false);
+		expect(gunzipSync(await bytes(streams.gzipStream(queued(small))))).toStrictEqual(
+			Buffer.from(small),
+		);
+	});
+
+	it("sends a page up to 12 KiB before the event loop turns, with the bytes of gzip level 6", async () => {
+		const atLimit = page.subarray(0, 12 * 1024);
+		const overLimit = page.subarray(0, 12 * 1024 + 1);
+
+		const output = await bytes(gzipStream(queued(atLimit)));
+
+		await expect(readsInTurn(gzipStream(queued(atLimit)))).resolves.toBe(true);
+		await expect(readsInTurn(gzipStream(queued(overLimit)))).resolves.toBe(false);
+		// Why from byte 10: the gzip header names the system of the host.
+		expect(output.subarray(10).equals(gzipSync(atLimit).subarray(10))).toBe(true);
+	});
 });
 
 describe("brotliStream", () => {
+	it("sends a page up to 8 KiB before the event loop turns, with the bytes of one brotli call", async () => {
+		const atLimit = page.subarray(0, 8 * 1024);
+		const overLimit = page.subarray(0, 8 * 1024 + 1);
+
+		const output = await bytes(brotliStream(queued(atLimit)));
+
+		await expect(readsInTurn(brotliStream(queued(atLimit)))).resolves.toBe(true);
+		await expect(readsInTurn(brotliStream(queued(overLimit)))).resolves.toBe(false);
+		expect(output.equals(brotliCompressSync(atLimit, { params: brotliParams }))).toBe(true);
+	});
+
 	it("sends brotli bytes that decode to the body, for an empty, a one-chunk, and a streamed body", async () => {
 		const bodies = [[], [page], [page, encoder.encode("tail"), page]];
 
@@ -261,16 +340,11 @@ describe("brotliStream", () => {
 				"",
 			),
 		);
-		const params = {
-			[constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
-			[constants.BROTLI_PARAM_QUALITY]: 4,
-			[constants.BROTLI_PARAM_LGWIN]: 18,
-		};
 
 		const output = await bytes(brotliStream(pulled(split(body, 16 * 1024))));
 
 		expect(body.byteLength).toBeGreaterThan(64 * 1024);
-		expect(output.equals(brotliCompressSync(body, { params }))).toBe(true);
+		expect(output.equals(brotliCompressSync(body, { params: brotliParams }))).toBe(true);
 	});
 
 	it("sends a 4 MiB window for a streamed body over 256 KiB, so it finds a repeat 320 KiB back", async () => {

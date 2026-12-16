@@ -1,8 +1,9 @@
 import { request as httpRequest, ServerResponse } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import type { IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { buffer } from "node:stream/consumers";
-import { constants, gunzipSync } from "node:zlib";
+import zlib, { brotliDecompressSync, constants, gunzipSync } from "node:zlib";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { defaultPlugins } from "../core/create-server.js";
 import type { AppServer } from "../core/create-server.js";
@@ -18,10 +19,18 @@ import { testServer } from "../test-server.js";
 import type { NodeBindings } from "./dev-server.js";
 import { tcp } from "./tcp.js";
 
+// Why 1 CPU: the host then compresses a small page in a synchronous call, and a long page on a thread.
+vi.mock(import("node:os"), async (importOriginal) => ({
+	...(await importOriginal()),
+	availableParallelism: () => 1,
+}));
+
 const encoder = new TextEncoder();
 // oxlint-disable-next-line typescript/unbound-method -- a wrapper calls them with the response as `this`.
 const { write: nodeWrite, end: nodeEnd } = ServerResponse.prototype;
 const page = `<main>${"<p>row</p>".repeat(300)}</main>`;
+/** A page over 12 KiB, which a pooled zlib stream compresses on a thread. */
+const longPage = `<main>${"<p>row</p>".repeat(2000)}</main>`;
 
 /** Serves `render` with `plugins` on the node host's TCP listener, and gives its URL. */
 async function listening(
@@ -107,28 +116,56 @@ function setsHeader(name: string, value: string): Plugin {
 }
 
 describe("the node response writer", () => {
-	it("sends a gzip page whose body has ended with its Content-Length", async () => {
+	it.each([
+		{ encoding: "gzip", decode: gunzipSync, html: page, size: "small" },
+		{ encoding: "br", decode: brotliDecompressSync, html: page, size: "small" },
+		{ encoding: "gzip", decode: gunzipSync, html: longPage, size: "long" },
+		{ encoding: "br", decode: brotliDecompressSync, html: longPage, size: "long" },
+	])(
+		"sends a $size $encoding page whose body has ended with its Content-Length",
+		async ({ encoding, decode, html }) => {
+			const url = await listening(
+				async () =>
+					new Response(
+						new ReadableStream<Uint8Array>({
+							start(controller) {
+								controller.enqueue(encoder.encode(html.slice(0, 1500)));
+								controller.enqueue(encoder.encode(html.slice(1500)));
+								controller.close();
+							},
+						}),
+						{ headers: { "Content-Type": "text/html" } },
+					),
+			);
+
+			const response = await get(url, { "Accept-Encoding": encoding });
+			const body = await bodyOf(response);
+
+			expect(response.headers["content-encoding"]).toBe(encoding);
+			expect(response.headers["transfer-encoding"]).toBeUndefined();
+			expect(response.headers["content-length"]).toBe(String(body.byteLength));
+			expect(decode(body).toString()).toBe(html);
+		},
+	);
+
+	it("sends a 500 when zlib fails for a small page", async () => {
 		const url = await listening(
-			async () =>
-				new Response(
-					new ReadableStream<Uint8Array>({
-						start(controller) {
-							controller.enqueue(encoder.encode(page.slice(0, 1500)));
-							controller.enqueue(encoder.encode(page.slice(1500)));
-							controller.close();
-						},
-					}),
-					{ headers: { "Content-Type": "text/html" } },
-				),
+			async () => new Response(page, { headers: { "Content-Type": "text/html" } }),
 		);
+		// Why `crc32`: the gzip of a small page calls it on the main thread, before the head goes out.
+		vi.spyOn(zlib, "crc32").mockImplementationOnce(() => {
+			throw new Error("zlib failed");
+		});
+		syncBuiltinESMExports();
+		onTestFinished(() => {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+		});
 
 		const response = await get(url, { "Accept-Encoding": "gzip" });
-		const body = await bodyOf(response);
 
-		expect(response.headers["content-encoding"]).toBe("gzip");
-		expect(response.headers["transfer-encoding"]).toBeUndefined();
-		expect(response.headers["content-length"]).toBe(String(body.byteLength));
-		expect(gunzipSync(body).toString()).toBe(page);
+		expect(response.statusCode).toBe(500);
+		expect((await bodyOf(response)).toString()).toBe("Internal Server Error");
 	});
 
 	it.each([
