@@ -1,138 +1,22 @@
 {
-  "name": "@ngrok/app-server",
-  "version": "0.6.0",
-  "description": "A composable Hono app server for React Router and TanStack Start: prerendered pages, streamed compression, structured logs, and clean shutdown on Node, Bun, Deno, and Vercel.",
-  "homepage": "https://github.com/ngrok/app-server#readme",
-  "bugs": {
-    "url": "https://github.com/ngrok/app-server/issues"
-  },
-  "license": "MIT",
-  "author": "ngrok",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/ngrok/app-server"
-  },
-  "bin": {
-    "app-server": "./dist/cli.js"
-  },
-  "files": [
-    "dist",
-    "package.json"
-  ],
+  "name": "app-server-monorepo",
+  "private": true,
   "type": "module",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./client": {
-      "types": "./dist/client.d.ts",
-      "browser": "./dist/client-browser.js",
-      "import": "./dist/client.js"
-    },
-    "./node": {
-      "types": "./dist/node.d.ts",
-      "import": "./dist/node.js"
-    },
-    "./node/vite": {
-      "types": "./dist/node-vite.d.ts",
-      "import": "./dist/node-vite.js"
-    },
-    "./react-router": {
-      "types": "./dist/react-router.d.ts",
-      "import": "./dist/react-router.js"
-    },
-    "./react-router/vite": {
-      "types": "./dist/react-router-vite.d.ts",
-      "import": "./dist/react-router-vite.js"
-    },
-    "./tanstack-start": {
-      "types": "./dist/tanstack-start.d.ts",
-      "import": "./dist/tanstack-start.js"
-    },
-    "./tanstack-start/vite": {
-      "types": "./dist/tanstack-start-vite.d.ts",
-      "import": "./dist/tanstack-start-vite.js"
-    },
-    "./vercel": {
-      "types": "./dist/vercel.d.ts",
-      "import": "./dist/vercel.js"
-    },
-    "./vercel/vite": {
-      "types": "./dist/vercel-vite.d.ts",
-      "import": "./dist/vercel-vite.js"
-    },
-    "./testing": {
-      "types": "./dist/testing.d.ts",
-      "import": "./dist/testing.js"
-    },
-    "./vite": {
-      "types": "./dist/vite.d.ts",
-      "import": "./dist/vite.js"
-    },
-    "./package.json": "./package.json"
-  },
   "scripts": {
-    "build": "tsdown",
-    "bench": "node ./test/bench.ts",
+    "build": "pnpm -r run build",
     "changeset": "changeset",
     "check": "node ./scripts/check.ts",
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
-    "lint": "oxlint --type-aware --deny-warnings",
-    "lint:fix": "oxlint --type-aware --fix",
-    "prepublishOnly": "pnpm run build",
-    "test": "vitest run",
-    "test:browsers": "node ./test/browsers.ts",
-    "test:runtimes": "node ./test/runtimes.ts",
-    "test:watch": "vitest watch",
-    "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "@hono/node-server": "2.1.11"
+    "lint": "pnpm -r run lint",
+    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r run typecheck"
   },
   "devDependencies": {
     "@changesets/changelog-github": "2.0.1",
     "@changesets/cli": "3.1.0",
     "@changesets/parse": "1.1.0",
-    "@fixture/cjs-greeting": "link:test/fixtures/cjs-greeting",
-    "@react-router/dev": "8.5.3",
-    "@react-router/serve": "8.5.3",
-    "@tanstack/react-router": "1.171.0",
-    "@tanstack/react-start": "1.170.1",
-    "@types/node": "26.6.11",
-    "@vitejs/plugin-react": "6.3.1",
-    "happy-dom": "21.0.4",
-    "hono": "4.13.24",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
-    "oxlint-tsgolint": "7.0.2009",
-    "playwright": "1.65.2",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-router": "8.5.3",
-    "tsdown": "0.23.9",
-    "typescript": "7.0.2",
-    "vite": "8.4.2",
-    "vitest": "5.1.2",
-    "zod": "4.6.7"
-  },
-  "peerDependencies": {
-    "@tanstack/react-router": "^1.170.0",
-    "hono": "^4.13.16",
-    "react-router": "^8.5.0",
-    "vite": "^8.3.0"
-  },
-  "peerDependenciesMeta": {
-    "@tanstack/react-router": {
-      "optional": true
-    },
-    "react-router": {
-      "optional": true
-    },
-    "vite": {
-      "optional": true
-    }
+    "oxfmt": "0.82.0"
   },
   "engines": {
     "node": "^26.15.0"

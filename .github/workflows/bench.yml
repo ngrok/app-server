@@ -7,14 +7,15 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "src/**"
-      - "test/bench.ts"
-      - "test/harness.ts"
-      - "test/fixtures/**"
+      - "packages/app-server/src/**"
+      - "packages/app-server/test/bench.ts"
+      - "packages/app-server/test/harness.ts"
+      - "packages/app-server/test/fixtures/**"
+      - "packages/app-server/package.json"
+      - "packages/app-server/tsdown.config.ts"
+      - "packages/app-server/tsconfig.json"
       - "package.json"
       - "pnpm-lock.yaml"
-      - "tsdown.config.ts"
-      - "tsconfig.json"
       - "mise.toml"
       - "mise.lock"
       - ".github/workflows/bench.yml"
@@ -113,11 +114,19 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build
 
+      # Why the two base paths: a base from before the workspace has the package at its root.
       - name: Benchmark ⏱️
+        working-directory: packages/app-server
         env:
           RUNTIME: ${{ matrix.runtime }}
-          BASE: ${{ github.event_name == 'pull_request' && 'base' || '' }}
-        run: node test/bench.ts "${RUNTIME}" ${BASE:+--base "${BASE}"} --json "bench-${RUNTIME}.json"
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          base=
+          if [ "${IS_PR}" = true ]; then
+            base=../../base
+            if [ -d ../../base/packages/app-server ]; then base=../../base/packages/app-server; fi
+          fi
+          node test/bench.ts "${RUNTIME}" ${base:+--base "${base}"} --json "../../bench-${RUNTIME}.json"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -166,7 +175,7 @@ jobs:
           done
           if [ "${#files[@]}" -gt 0 ]; then
             # Why `|| true`: `report` exits with 1 when it marks a route, and the job only reports.
-            node test/bench.ts report "${files[@]}" > report.md || true
+            node packages/app-server/test/bench.ts report "${files[@]}" > report.md || true
           else
             printf '<!-- app-server-bench -->\n### Benchmarks\n\n' > report.md
           fi

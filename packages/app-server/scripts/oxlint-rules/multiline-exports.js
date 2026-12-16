@@ -1,7 +1,7 @@
 /**
  * Enforces that named exports with multiple specifiers are written in multi-line
  * format with a `//,` marker comment, but only when the single-line form would
- * fit within the `printWidth` in .oxfmtrc.json.
+ * fit within the `printWidth` in the root .oxfmtrc.json.
  *
  * oxfmt collapses export specifier lists to a single line regardless of
  * `objectWrap: preserve`, because export specifiers are not object literals.
@@ -34,7 +34,7 @@ import { readFileSync } from "node:fs";
 
 // Why read the config: the rule must agree with the width that oxfmt formats to.
 const { printWidth: PRINT_WIDTH } = JSON.parse(
-	readFileSync(new URL("../../.oxfmtrc.json", import.meta.url), "utf8"),
+	readFileSync(new URL("../../../../.oxfmtrc.json", import.meta.url), "utf8"),
 );
 // Why 2: it is oxfmt's default `tabWidth`, and .oxfmtrc.json does not set it.
 const TAB_WIDTH = 2;

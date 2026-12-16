@@ -111,7 +111,7 @@ jobs:
       - name: Ensure Package is Publishable 🧐
         # Run the prepublish hook to confirm the package builds and package.json is up to date.
         run: |
-          pnpm run prepublishOnly
+          pnpm -r run prepublishOnly
           git diff --exit-code
 
   # Runs the built CLI on Node, Bun, and Deno against one fixture, so support
@@ -174,7 +174,7 @@ jobs:
         run: pnpm run build
 
       - name: Runtime check 🧪
-        run: pnpm run test:runtimes
+        run: pnpm --filter @ngrok/app-server run test:runtimes
 
   # Runs the client error reports in Chromium, Firefox, and WebKit against one
   # fixture, so the stack format of each browser stays supported.
@@ -207,10 +207,10 @@ jobs:
         run: pnpm run build
 
       - name: Install browsers 🌐
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: pnpm --filter @ngrok/app-server exec playwright install --with-deps chromium firefox webkit
 
       - name: Browser check 🧪
-        run: pnpm run test:browsers
+        run: pnpm --filter @ngrok/app-server run test:browsers
 
   vibe-check:
     name: vibe-check
