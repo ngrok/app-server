@@ -513,6 +513,11 @@ async function checkStart(): Promise<void> {
 			[base],
 			"a Vite plugin reads `server.resolvedUrls` after a Vite restart",
 		);
+		assert.equal(
+			await (await fetch(new URL("/", base))).text(),
+			"rendered",
+			"the framework adapter answers a page before the post middleware of a Vite plugin after a Vite restart",
+		);
 		// Why: the `exit` event can come before the last stdout line.
 		const stdoutEnded = new Promise<void>((resolve) => {
 			child.stdout.once("end", resolve);
