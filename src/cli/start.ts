@@ -1,9 +1,10 @@
 import { createServer as createHttpServer } from "node:http";
-import type { Server } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
 import { styleText } from "node:util";
 import type { Plugin, ResolvedServerUrls } from "vite";
 import { asError, hookSink, textSink } from "../core/log.js";
 import { devServerStage } from "../node/dev-server.js";
+import type { NodeMiddleware } from "../node/dev-server.js";
 import { exitAfterFlush } from "../node/exit.js";
 import { requestListener } from "../node/response-writer.js";
 import { parsePort } from "../node/tcp.js";
@@ -38,12 +39,14 @@ export async function start(): Promise<void> {
 	let listensOn: { hostname: string | undefined; port: number } | undefined;
 	const resolvedUrls = (base: string) =>
 		listensOn == null ? null : devUrls({ ...listensOn, base });
+	/** The `next` of the dev server stage for each request that is in Vite's middlewares. */
+	const toFramework = new WeakMap<IncomingMessage, (error?: unknown) => void>();
 	const viteServer = await vite.createServer({
 		// Why `true`, not `{ server }`: Vite then adds a proxy `upgrade` listener to the server, and a
 		// restart does not remove it.
 		server: { middlewareMode: true, ws: { server: httpServer } },
 		appType: "custom",
-		plugins: [shareHttpServer({ httpServer, resolvedUrls })],
+		plugins: [shareHttpServer({ httpServer, resolvedUrls, toFramework })],
 	});
 	// Why read it for each request: a Vite restart, such as after a config edit, replaces the
 	// environments and the plugin.
@@ -70,7 +73,11 @@ export async function start(): Promise<void> {
 		);
 	}
 	serverRunner();
-	const devServer = devServerStage(viteServer.middlewares, {
+	const viteMiddlewares: NodeMiddleware = (request, response, next) => {
+		toFramework.set(request, next);
+		viteServer.middlewares(request, response, next);
+	};
+	const devServer = devServerStage(viteMiddlewares, {
 		publicFiles: () => ({ directory: viteServer.config.publicDir, base: viteServer.config.base }),
 	});
 	const sink = hookSink(textSink());
@@ -176,17 +183,28 @@ export async function start(): Promise<void> {
  * - It removes a `server.https` that has HTTPS on, with a warning. The CLI makes the HTTP server
  *   before Vite reads the config, so the server speaks HTTP only.
  *
+ * - It ends Vite's middlewares before the post middlewares of the app's plugins, the functions
+ *   that their `configureServer` hooks return. A request that comes there goes to the next stage
+ *   of the pipeline, through the `next` that `toFramework` holds for it. Why: such a middleware
+ *   answers in the place of the HTML fallback of `vite dev`, as `@vitejs/plugin-rsc` renders each
+ *   page. Under `start`, the framework adapter answers a page, as in production, so the page gets
+ *   the CSP nonce, the access log line, and the stages after `assets()`.
+ *
  * `resolvedUrls` gives the URLs for a base path, or `null` before the HTTP server listens.
  *
  * @example
- * vite.createServer({ plugins: [shareHttpServer({ httpServer, resolvedUrls: () => null })] });
+ * vite.createServer({
+ *   plugins: [shareHttpServer({ httpServer, resolvedUrls: () => null, toFramework: new WeakMap() })],
+ * });
  */
 function shareHttpServer({
 	httpServer,
 	resolvedUrls,
+	toFramework,
 }: {
 	httpServer: Server;
 	resolvedUrls: (base: string) => ResolvedServerUrls | null;
+	toFramework: WeakMap<IncomingMessage, (error?: unknown) => void>;
 }): Plugin {
 	const plugin: Plugin = {
 		name: "@ngrok/app-server:http-server",
@@ -221,6 +239,19 @@ function shareHttpServer({
 				// Why here too: a Vite restart makes a new server with no URLs, and the HTTP server does
 				// not emit `listening` again.
 				server.resolvedUrls = resolvedUrls(server.config.base);
+				// Why it comes first: Vite calls the returned functions in the order of these hooks, after
+				// its own middlewares. A Vite restart calls it again for the new stack.
+				return () => {
+					server.middlewares.use((request, _response, next) => {
+						const framework = toFramework.get(request);
+						if (framework == null) {
+							next();
+							return;
+						}
+						toFramework.delete(request);
+						framework();
+					});
+				};
 			},
 		},
 	};

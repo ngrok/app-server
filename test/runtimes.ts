@@ -483,7 +483,11 @@ async function checkStart(): Promise<void> {
 			"`start` reports a port in use through Vite's logger, in the words of `vite dev`",
 		);
 		const page = await fetch(new URL("/", base));
-		assert.equal(await page.text(), "rendered");
+		assert.equal(
+			await page.text(),
+			"rendered",
+			"the framework adapter answers a page before the post middleware of a Vite plugin",
+		);
 		assert.ok(
 			lines.some(
 				(line) =>

@@ -41,6 +41,17 @@ export default {
 			resolveId: (id) => (id === "virtual:@ngrok/app-server/entry" ? entry : undefined),
 		},
 		{
+			// Why: a post middleware that answers each page, as the default handler of
+			// `@vitejs/plugin-rsc` does. The check sees that the framework adapter answers in its place.
+			name: "page-middleware",
+			configureServer: (server) => () => {
+				server.middlewares.use((_request, response) => {
+					response.setHeader("Content-Type", "text/html");
+					response.end("rendered by a plugin middleware");
+				});
+			},
+		},
+		{
 			// Why: a plugin that waits for the HTTP server's events, as some apps' plugins do. Why both
 			// `pre` settings: the hook then runs as early as an app's hook can.
 			name: "http-server-events",
