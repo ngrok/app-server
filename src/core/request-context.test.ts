@@ -446,6 +446,29 @@ describe("a second copy of the package", () => {
 		expect(read()).toBe("left");
 	});
 
+	it("releases an unused store while another request of the same copy stays alive", async () => {
+		const copy = await copyOfModule();
+		const reader = await copyOfModule();
+		const read = copy.withRequestContext(newStore(), scopeOf("live"), () =>
+			AsyncResource.bind(() => reader.requestContext()?.requestId),
+		);
+		const unused = (() => {
+			const store = newStore();
+			copy.withRequestContext(store, scopeOf("gone"), () => {});
+			return new WeakRef(store);
+		})();
+
+		await vi.waitFor(() => {
+			collectGarbage();
+
+			// Why a boolean: a failed assertion would keep the store until the next check.
+			expect(unused.deref() == null).toBe(true);
+		});
+
+		expect(copy.requestContext()).toBeUndefined();
+		expect(read()).toBe("live");
+	});
+
 	it("does not keep the stores of a copy that is gone", async () => {
 		let reads = 0;
 		// Why a function: no variable of the test then keeps the copy.

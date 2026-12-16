@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { asError } from "../core/log.js";
-import { logger } from "../core/request-context.js";
-import type { HostRuntime, RequestScope } from "../core/types.js";
+import { logger, setNodeStore } from "../core/request-context.js";
+import type { HostRuntime, RequestScope, RequestStore } from "../core/types.js";
 import { exitAfterFlush } from "./exit.js";
 import { nodeFiles } from "./files.js";
 import { brotliStream, gzipStream } from "./compress.js";
@@ -23,6 +23,12 @@ export type {
 } from "./tcp.js";
 
 const storage = new AsyncLocalStorage<RequestScope>();
+const store: RequestStore = {
+	run: (value, work) => storage.run(value, work),
+	get: () => storage.getStore(),
+	snapshot: () => AsyncLocalStorage.snapshot(),
+};
+setNodeStore(store);
 
 /** The crash handler of each stop that the host registered, for a rejection that no app listener handles on Bun. */
 const rejectionCrashes = new Set<(error: unknown, origin: string) => void>();
@@ -58,11 +64,7 @@ function onRejection(reason: unknown): void {
 export const host: HostRuntime = {
 	files: nodeFiles,
 	listeners: [tcp()],
-	storage: {
-		run: (value, work) => storage.run(value, work),
-		get: () => storage.getStore(),
-		snapshot: () => AsyncLocalStorage.snapshot(),
-	},
+	storage: store,
 	gzip: gzipStream,
 	brotli: brotliStream,
 	logWriter,

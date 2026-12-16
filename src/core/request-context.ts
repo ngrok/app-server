@@ -26,10 +26,17 @@ const COPIES = Symbol.for("@ngrok/app-server.requestStores@1");
 const SHUTDOWN = Symbol.for("@ngrok/app-server.shutdown@1");
 
 /**
- * Each store that a request of this copy ran in. Why a set: two entries in one
- * process can have two hosts, and each request uses the store of its own app.
+ * Why one set per store: other copies expect sets, but a live host must not
+ * keep the stores of other hosts alive.
  */
-const stores = new Set<RequestStore>();
+const registrations = new WeakMap<RequestStore, Set<RequestStore>>();
+
+// Why direct: the built-in host already owns one store for the life of the module.
+let nodeStore: RequestStore | undefined;
+
+export function setNodeStore(store: RequestStore): void {
+	nodeStore = store;
+}
 
 /**
  * The stores of each copy of this package in the process. Why on `globalThis`:
@@ -40,7 +47,6 @@ const stores = new Set<RequestStore>();
  * before it must not stay.
  */
 const copies = sharedCopies();
-copies.add(new WeakRef(stores));
 
 function sharedCopies(): Set<WeakRef<Set<RequestStore>>> {
 	const known: unknown = Reflect.get(globalThis, COPIES);
@@ -61,7 +67,7 @@ function hasRequest(scope: RequestScope | undefined): scope is RequestScope {
 	return scope?.context != null || scope?.values != null;
 }
 
-/** The key under which a scope keeps the stores of the copy that started its request. */
+/** The registration of the request's store, even after a reload drops the copy. */
 const KEPT_STORES = Symbol("stores");
 type KeepsStores = RequestScope & { [KEPT_STORES]?: Set<RequestStore> };
 
@@ -102,9 +108,12 @@ export function withRequestContext<Result>(
 	work: () => Result,
 ): Result {
 	if (store != null) {
-		stores.add(store);
-		// Why: work of this request can outlive this copy of the package, such as after a reload in
-		// development. Its scope then keeps the stores of this copy in the list of each copy.
+		let stores = registrations.get(store);
+		if (stores == null) {
+			stores = new Set([store]);
+			registrations.set(store, stores);
+			copies.add(new WeakRef(stores));
+		}
 		const kept: KeepsStores = scope;
 		kept[KEPT_STORES] = stores;
 	}
@@ -249,15 +258,8 @@ export function bindRequestScope<Args extends unknown[]>(
 
 /** The scope of the request that runs, else `undefined`. */
 function currentScope(): RequestScope | undefined {
-	// Why the stores of this copy first: most reads are in a request of this copy, and its own set
-	// needs no `deref`. On Node.js, one read then takes about 25 ns, not about 60 ns.
-	for (const store of stores) {
-		const scope = store.get();
-		if (hasRequest(scope)) {
-			return scope;
-		}
-	}
-	return activeStore()?.get();
+	const scope = nodeStore?.get();
+	return hasRequest(scope) ? scope : activeStore(nodeStore)?.get();
 }
 
 /**
