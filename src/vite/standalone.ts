@@ -331,7 +331,9 @@ export async function removeUntraced(
 		const all =
 			owner == null &&
 			inside.length === 0 &&
-			path.startsWith(serverDirectory + sep) &&
+			// Why a build and not the server directory: the entry names the client build, such as
+			// `new URL("../client/", import.meta.url)`, and the server directory can hold it.
+			builds.some((build) => path.startsWith(build + sep)) &&
 			// Why relative: the build itself can be in a `node_modules`.
 			!relative(serverDirectory, path).split(sep).includes("node_modules");
 		const opaquePackages = owner == null ? inside : [owner];

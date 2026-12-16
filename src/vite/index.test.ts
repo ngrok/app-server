@@ -926,7 +926,8 @@ describe("appServer", () => {
 					build: { outDir: "build" },
 					environments: {
 						client: build("build"),
-						ssr: { ...build("build/server"), consumer: "server" },
+						ssr: { ...build("server"), consumer: "server" },
+						rsc: { ...build("build/rsc"), consumer: "server" },
 					},
 				},
 			],
@@ -942,7 +943,7 @@ describe("appServer", () => {
 
 		expect(() => {
 			loadEntry("build");
-		}).toThrow("needs the server build outside the client build");
+		}).toThrow('the build of the "rsc" environment is in');
 		// Why: development serves no build directory, so a config can share one there.
 		expect(() => {
 			loadEntry("dev");
@@ -1327,58 +1328,115 @@ describe("appServer in a server build", () => {
 		},
 	);
 
-	it("copies the external packages of each server environment into one node_modules that each build resolves", async () => {
-		const project = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-environments-")));
-		const deployed = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-deployed-")));
+	it.each([{ parallel: false }, { parallel: true }])(
+		"copies the external packages of each server environment into one node_modules that each build resolves: %j",
+		async ({ parallel }) => {
+			const project = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-environments-")));
+			const deployed = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-deployed-")));
+			onTestFinished(() => {
+				rmSync(project, { recursive: true, force: true });
+				rmSync(deployed, { recursive: true, force: true });
+			});
+			writeFiles(project, {
+				"package.json": JSON.stringify({ type: "module" }),
+				// Why a computed path: the `ssr` build loads the `rsc` build at run time, as plugin-rsc does.
+				"entry.js": [
+					'import { ssrOnly } from "ssr-only";',
+					'const rsc = ["..", "rsc", "rsc.js"].join("/");',
+					"export const values = [ssrOnly, (await import(rsc)).value];",
+				].join("\n"),
+				"rsc.js": 'import { rscOnly } from "rsc-only";\nexport const value = rscOnly;',
+				...commonJsPackage("ssr-only", 'exports.ssrOnly = "ssr";'),
+				...commonJsPackage("rsc-only", 'exports.rscOnly = "rsc";'),
+			});
+			const builder = await createBuilder({
+				root: project,
+				configFile: false,
+				logLevel: "silent",
+				plugins: [standalonePlugin()],
+				// Why both: a framework can build its server environments one after the other, or at once.
+				builder: {
+					buildApp: async (app) => {
+						const { environments } = app;
+						const servers = [environments.ssr, environments.rsc].filter((each) => each != null);
+						if (parallel) {
+							await Promise.all(servers.map(async (each) => app.build(each)));
+						} else {
+							for (const each of servers) {
+								await app.build(each);
+							}
+						}
+					},
+				},
+				environments: {
+					client: { build: { outDir: "dist/client", rolldownOptions: { input: "entry.js" } } },
+					ssr: {
+						resolve: { external: ["ssr-only"] },
+						build: { outDir: "dist/ssr", rolldownOptions: { input: "entry.js" } },
+					},
+					rsc: {
+						resolve: { external: ["rsc-only"] },
+						build: { outDir: "dist/rsc", rolldownOptions: { input: "rsc.js" } },
+					},
+				},
+			});
+			await builder.buildApp();
+			// Why a copy: no `node_modules` is above the temporary directory, so the build must hold each package.
+			cpSync(join(project, "dist"), join(deployed, "dist"), { recursive: true });
+			const url = pathToFileURL(join(deployed, "dist/ssr/entry.js")).href;
+			const output = execFileSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"-e",
+					`console.log(JSON.stringify((await import("${url}")).values))`,
+				],
+				{ encoding: "utf8" },
+			);
+
+			expect(JSON.parse(output)).toStrictEqual(["ssr", "rsc"]);
+			expect(readdirSync(join(deployed, "dist/node_modules")).toSorted()).toStrictEqual([
+				"rsc-only",
+				"ssr-only",
+			]);
+			expect(existsSync(join(deployed, "dist/ssr/node_modules"))).toBe(false);
+		},
+	);
+
+	it("stops a build whose server builds share no directory below the Vite root, and removes no node_modules outside it", async () => {
+		const parent = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-outside-")));
 		onTestFinished(() => {
-			rmSync(project, { recursive: true, force: true });
-			rmSync(deployed, { recursive: true, force: true });
+			rmSync(parent, { recursive: true, force: true });
 		});
+		const project = join(parent, "app");
 		writeFiles(project, {
 			"package.json": JSON.stringify({ type: "module" }),
-			// Why a computed path: the `ssr` build loads the `rsc` build at run time, as plugin-rsc does.
-			"entry.js": [
-				'import { ssrOnly } from "ssr-only";',
-				'const rsc = ["..", "rsc", "rsc.js"].join("/");',
-				"export const values = [ssrOnly, (await import(rsc)).value];",
-			].join("\n"),
-			"rsc.js": 'import { rscOnly } from "rsc-only";\nexport const value = rscOnly;',
-			...commonJsPackage("ssr-only", 'exports.ssrOnly = "ssr";'),
-			...commonJsPackage("rsc-only", 'exports.rscOnly = "rsc";'),
+			"entry.js": "export {};",
 		});
+		writeFiles(parent, { "node_modules/kept/index.js": "" });
 		const builder = await createBuilder({
 			root: project,
 			configFile: false,
 			logLevel: "silent",
 			plugins: [standalonePlugin()],
-			environments: {
-				client: { build: { outDir: "dist/client", rolldownOptions: { input: "entry.js" } } },
-				ssr: {
-					resolve: { external: ["ssr-only"] },
-					build: { outDir: "dist/ssr", rolldownOptions: { input: "entry.js" } },
-				},
-				rsc: {
-					resolve: { external: ["rsc-only"] },
-					build: { outDir: "dist/rsc", rolldownOptions: { input: "rsc.js" } },
+			builder: {
+				buildApp: async (app) => {
+					const { environments } = app;
+					if (environments.ssr != null) {
+						await app.build(environments.ssr);
+					}
 				},
 			},
+			environments: {
+				ssr: {
+					build: { outDir: "../ssr", emptyOutDir: true, rolldownOptions: { input: "entry.js" } },
+				},
+				rsc: { build: { outDir: "../rsc", rolldownOptions: { input: "entry.js" } } },
+			},
 		});
-		await builder.buildApp();
-		// Why a copy: no `node_modules` is above the temporary directory, so the build must hold each package.
-		cpSync(join(project, "dist"), join(deployed, "dist"), { recursive: true });
-		const url = pathToFileURL(join(deployed, "dist/ssr/entry.js")).href;
-		const output = execFileSync(
-			process.execPath,
-			["--input-type=module", "-e", `console.log(JSON.stringify((await import("${url}")).values))`],
-			{ encoding: "utf8" },
-		);
 
-		expect(JSON.parse(output)).toStrictEqual(["ssr", "rsc"]);
-		expect(readdirSync(join(deployed, "dist/node_modules")).toSorted()).toStrictEqual([
-			"rsc-only",
-			"ssr-only",
-		]);
-		expect(existsSync(join(deployed, "dist/ssr/node_modules"))).toBe(false);
+		await expect(builder.buildApp()).rejects.toThrow("in one directory below the Vite root");
+		expect(existsSync(join(parent, "node_modules/kept/index.js"))).toBe(true);
 	});
 
 	it("builds when a function external throws for a package with no importer", async () => {

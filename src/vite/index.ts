@@ -350,6 +350,15 @@ function isServerBuild(environment: Pick<Environment, "config" | "mode">): boole
 }
 
 /**
+ * Whether `path` is inside `directory` and is not `directory`. Why by
+ * segment: a directory named `..cache` is inside.
+ */
+function isBelow(directory: string, path: string): boolean {
+	const inside = relative(directory, path);
+	return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+}
+
+/**
  * The directory that holds the build of each server environment of
  * `config`: their nearest shared parent. Each one resolves the packages that
  * stay external from its `node_modules`. It throws when that directory holds
@@ -363,20 +372,23 @@ function serverDirectoryOf(config: ResolvedConfig): string {
 	const directories = Object.entries(config.environments)
 		.filter(([, environment]) => environment.consumer === "server")
 		.map(([name]) => outDir(config, name));
+	const fail = () =>
+		new Error(
+			`@ngrok/app-server needs the builds of the server environments in one directory below the Vite root ${config.root}, for their shared node_modules. They are in ${directories.join(", ")}. Set each build.outDir in one directory, such as dist/rsc and dist/ssr.`,
+		);
 	let shared = directories[0] ?? outDir(config, DEFAULT_SERVER_ENVIRONMENT);
 	for (const directory of directories) {
-		while (
-			relative(shared, directory).startsWith("..") ||
-			isAbsolute(relative(shared, directory))
-		) {
+		while (directory !== shared && !isBelow(shared, directory)) {
+			// Why: two drives on Windows share no directory, and a drive root is its own parent.
+			if (dirname(shared) === shared) {
+				throw fail();
+			}
 			shared = dirname(shared);
 		}
 	}
-	const toRoot = relative(shared, config.root);
-	if (!toRoot.startsWith("..") && !isAbsolute(toRoot)) {
-		throw new Error(
-			`@ngrok/app-server needs the builds of the server environments in one directory below the Vite root, for their shared node_modules. They are in ${directories.join(", ")}. Set each build.outDir in one directory, such as dist/rsc and dist/ssr.`,
-		);
+	// Why strictly below: the build replaces the `node_modules` of this directory.
+	if (!isBelow(config.root, shared)) {
+		throw fail();
 	}
 	return shared;
 }
@@ -396,12 +408,28 @@ function serverDirectoryOf(config: ResolvedConfig): string {
  * Deno load the build as ES modules and find that `node_modules`.
  */
 function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {}): Plugin {
-	// Why: the app can read any file of such a package at run time.
-	const readByApp = new Set<string>();
-	// Why a value for each name: two copies of one external package cannot share one `node_modules`.
-	const externals = new Map<string, string | undefined>();
-	// Why: the bundle and an external package must share one copy of a package, such as `react`.
-	const shared = new Set<string>();
+	/**
+	 * What the build of each server environment found, by its name. Why one for
+	 * each: a framework can build its server environments at one time.
+	 */
+	const environments = new Map<string, EnvironmentPackages>();
+	/** The record of the server environment `name`, new for each build of it. */
+	const packagesOf = (name: string): EnvironmentPackages => {
+		let packages = environments.get(name);
+		if (packages == null) {
+			packages = {
+				readByApp: new Set(),
+				externals: new Map(),
+				shared: new Set(),
+				inBundle: new Set(),
+				found: new Map(),
+			};
+			environments.set(name, packages);
+		}
+		return packages;
+	};
+	/** Why: each server build writes the shared `node_modules`, so one write runs at a time. */
+	let copying: Promise<void> = Promise.resolve();
 	const natives = new Map<string, boolean>();
 	// Why: many packages share one dependency, and each search reads its whole directory.
 	const scans = new Map<string, boolean>();
@@ -418,14 +446,6 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 		ownFiles.set(file, reads);
 		return reads;
 	};
-	// Why: a package that stays external after the bundle holds one of its peers gets a second copy.
-	const inBundle = new Set<string>();
-	/**
-	 * The packages that each server environment keeps external, by its name,
-	 * and the names of those that keep each file. Why: all server builds share
-	 * one `node_modules`, so each build writes the packages of all of them.
-	 */
-	const serverBuilds = new Map<string, { found: Map<string, string>; whole: Set<string> }>();
 	/**
 	 * Whether the bundled module `file` of package `name` must stay external:
 	 * the package is native, or `file` reads a file next to it. Then the
@@ -433,6 +453,7 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 	 */
 	const staysExternal = (
 		{ name, file, directory }: { name: string; file: string; directory: string | undefined },
+		{ inBundle, shared }: EnvironmentPackages,
 		logger: Environment["logger"],
 	): boolean => {
 		const native = directory != null && isNative(directory);
@@ -478,13 +499,13 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 			if (!isServerBuild(this.environment)) {
 				return;
 			}
-			externals.clear();
-			readByApp.clear();
-			shared.clear();
+			// Why clear the caches: a watch build can see a changed package. Another server build
+			// that runs at this time only reads its answers again.
 			natives.clear();
 			scans.clear();
 			ownFiles.clear();
-			inBundle.clear();
+			environments.delete(this.environment.name);
+			const { externals, readByApp, shared } = packagesOf(this.environment.name);
 			const { resolve: resolveOptions, build, root } = this.environment.config;
 			const kept = [
 				...(resolveOptions.external === true ? [] : resolveOptions.external),
@@ -525,6 +546,8 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 				if (!isServerBuild(this.environment) || isBuiltin(source)) {
 					return null;
 				}
+				const packages = packagesOf(this.environment.name);
+				const { externals, shared } = packages;
 				const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
 				const bundled = resolved?.external === false;
 				if (resolved == null || (bundled && !isJavaScriptFile(resolved.id))) {
@@ -544,7 +567,7 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 				if (
 					bundled &&
 					!shared.has(name) &&
-					!staysExternal({ name, file: resolved.id, directory }, this.environment.logger)
+					!staysExternal({ name, file: resolved.id, directory }, packages, this.environment.logger)
 				) {
 					return resolved;
 				}
@@ -569,6 +592,7 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 				if (!isServerBuild(this.environment)) {
 					return null;
 				}
+				const { externals, readByApp } = packagesOf(this.environment.name);
 				// Why: the server reads a file of the package at run time, so the build must hold the package.
 				for (const { groups } of code.matchAll(RESOLVE_CALL)) {
 					const source = groups?.source ?? "";
@@ -592,6 +616,8 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 			if (!isServerBuild(this.environment)) {
 				return;
 			}
+			const packages = packagesOf(this.environment.name);
+			const { externals } = packages;
 			// Why: the bundler does not call `resolveId` for a package in its own `external` option. Why
 			// from the importer: with pnpm, only the importer's `node_modules` holds its dependencies.
 			for (const importer of this.getModuleIds()) {
@@ -611,54 +637,87 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 			}
 			const config = this.environment.getTopLevelConfig();
 			const directory = serverDirectoryOf(config);
-			const own = new Map<string, string>();
 			for (const [name, source] of externals) {
 				if (source == null) {
 					this.environment.logger.warn(
 						`@ngrok/app-server cannot find "${name}", which stays external, so the server build does not hold it. The server fails if it imports "${name}".`,
 					);
 				} else {
-					own.set(name, source);
+					packages.found.set(name, source);
 				}
 			}
-			serverBuilds.set(this.environment.name, { found: own, whole: new Set(readByApp) });
-			const found = new Map<string, string>();
-			const kept = new Set(whole);
-			for (const build of serverBuilds.values()) {
-				for (const [name, source] of build.found) {
-					const known = found.get(name);
-					if (known != null && known !== source) {
-						throw new Error(
-							`@ngrok/app-server found two copies of "${name}" that stay external in two server builds, and their shared node_modules can hold one: ${known} and ${source}. Install one version of "${name}".`,
-						);
-					}
-					found.set(name, source);
-				}
-				for (const name of build.whole) {
-					kept.add(name);
-				}
-			}
-			const target = join(directory, "node_modules");
-			rmSync(target, { recursive: true, force: true });
-			const copied = copyPackages(found, target, { omit: new Set(omit) });
-			// Why each server build and not the whole directory: it can hold the client build.
-			const builds = Object.entries(config.environments)
-				.filter(([, environment]) => environment.consumer === "server")
-				.map(([name]) => outDir(config, name))
-				.filter((build) => existsSync(build));
-			await removeUntraced(directory, copied, {
-				whole: ({ name, source }) => kept.has(name) || isNative(source),
-				builds,
-			});
-			writeFileSync(join(directory, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
-			if (found.size > 0) {
-				this.environment.logger.info(
-					`@ngrok/app-server copied the external packages ${[...found.keys()].join(", ")}, with the files of their dependencies that the server build loads, into ${target}.`,
-				);
-			}
+			const { logger } = this.environment;
+			const write = async (): Promise<void> => {
+				await writeServerPackages(config, directory, logger);
+			};
+			// Why a chain: the write of one build reads what each other build found, and must not run
+			// inside the write of another.
+			const written = copying.then(write);
+			copying = written.catch(() => {});
+			await written;
 		},
 	};
+
+	/**
+	 * Copies the external packages that each finished server build found into
+	 * the one `node_modules` in `directory`, and removes each file that no
+	 * server build loads.
+	 */
+	async function writeServerPackages(
+		config: ResolvedConfig,
+		directory: string,
+		logger: Environment["logger"],
+	): Promise<void> {
+		const found = new Map<string, string>();
+		const kept = new Set(whole);
+		for (const build of environments.values()) {
+			for (const [name, source] of build.found) {
+				const known = found.get(name);
+				if (known != null && known !== source) {
+					throw new Error(
+						`@ngrok/app-server found two copies of "${name}" that stay external in two server builds, and their shared node_modules can hold one: ${known} and ${source}. Install one version of "${name}".`,
+					);
+				}
+				found.set(name, source);
+			}
+			for (const name of build.readByApp) {
+				kept.add(name);
+			}
+		}
+		const target = join(directory, "node_modules");
+		rmSync(target, { recursive: true, force: true });
+		const copied = copyPackages(found, target, { omit: new Set(omit) });
+		// Why each server build and not the whole directory: it can hold the client build.
+		const builds = Object.entries(config.environments)
+			.filter(([, environment]) => environment.consumer === "server")
+			.map(([name]) => outDir(config, name))
+			.filter((build) => existsSync(build));
+		await removeUntraced(directory, copied, {
+			whole: ({ name, source }) => kept.has(name) || isNative(source),
+			builds,
+		});
+		writeFileSync(join(directory, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
+		if (found.size > 0) {
+			logger.info(
+				`@ngrok/app-server copied the external packages ${[...found.keys()].join(", ")}, with the files of their dependencies that the server build loads, into ${target}.`,
+			);
+		}
+	}
 }
+
+/** What the build of one server environment found about its packages. */
+type EnvironmentPackages = {
+	/** Packages that the app can read any file of at run time. */
+	readByApp: Set<string>;
+	/** Packages that stay external, with the directory of each. Why one each: two copies cannot share one `node_modules`. */
+	externals: Map<string, string | undefined>;
+	/** Packages that the bundle and an external package share one copy of, such as `react`. */
+	shared: Set<string>;
+	/** Packages in the bundle. Why: one that stays external after the bundle holds its peer gets a second copy. */
+	inBundle: Set<string>;
+	/** The externals that the build found on disk, after its bundle is written. */
+	found: Map<string, string>;
+};
 
 /**
  * Whether the app's `RegExp` or function external keeps the package `name`
@@ -1229,16 +1288,22 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			const { config, framework, appModule, serverEnvironment } = resolved;
 			const clientDirectory = outDir(config, "client");
 			const serverDirectory = outDir(config, serverEnvironment);
-			const fromClient = relative(clientDirectory, serverDirectory);
 			// Why: the static stages serve each file in the client build, so they would serve the server's
-			// code. Why a build only: development serves no build directory.
-			if (
-				this.environment.mode === "build" &&
-				!fromClient.startsWith("..") &&
-				!isAbsolute(fromClient)
-			) {
+			// code. Why each server environment: each one is part of the server build. Why a build only:
+			// development serves no build directory.
+			const inClient =
+				this.environment.mode === "build"
+					? Object.keys(config.environments).find((name) => {
+							const build = outDir(config, name);
+							return (
+								config.environments[name]?.consumer === "server" &&
+								(build === clientDirectory || isBelow(clientDirectory, build))
+							);
+						})
+					: undefined;
+			if (inClient != null) {
 				throw new Error(
-					`@ngrok/app-server needs the server build outside the client build, and both are in ${clientDirectory}.`,
+					`@ngrok/app-server needs the server build outside the client build, and the build of the "${inClient}" environment is in ${clientDirectory}.`,
 				);
 			}
 			// Why a URL in a build: the build can move, and the client build stays next to it.

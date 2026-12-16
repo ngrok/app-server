@@ -219,7 +219,10 @@ describe("removeUntraced", () => {
 	async function prune(
 		name: string,
 		files: Record<string, string>,
-		copies: readonly string[] = ["p", "q"],
+		{
+			copies = ["p", "q"],
+			builds = [],
+		}: { copies?: readonly string[]; builds?: readonly string[] } = {},
 	): Promise<string> {
 		const server = join(root, "prune", name);
 		writePackage(
@@ -243,10 +246,33 @@ describe("removeUntraced", () => {
 		await removeUntraced(
 			server,
 			new Map(copies.map((each) => [join(server, "node_modules", each), copy(each)])),
-			{ whole: () => false },
+			builds.length === 0
+				? { whole: () => false }
+				: { whole: () => false, builds: builds.map((build) => join(server, build)) },
 		);
 		return server;
 	}
+
+	it("removes the untraced files of each package when a server build names the client build next to it", async () => {
+		const server = await prune(
+			"server-environments",
+			{
+				"ssr/app-server.js": [
+					'import { value } from "p";',
+					'export const client = new URL("../client/", import.meta.url);',
+					"export { value };",
+				].join("\n"),
+				"rsc/index.js": 'import q from "q";\nexport default q;',
+				"client/assets/app.js": 'import("./" + name);',
+			},
+			{ builds: ["ssr", "rsc"] },
+		);
+
+		expect(existsSync(join(server, "node_modules/p/index.js"))).toBe(true);
+		expect(existsSync(join(server, "node_modules/q/index.js"))).toBe(true);
+		expect(existsSync(join(server, "node_modules/p/extra.mjs"))).toBe(false);
+		expect(existsSync(join(server, "node_modules/q/README.md"))).toBe(false);
+	});
 
 	it("keeps each copied package when an extensionless module of the build loads a computed path", async () => {
 		const server = await prune("extensionless", {
@@ -287,7 +313,7 @@ describe("removeUntraced", () => {
 				"node_modules/buffer/package.json": JSON.stringify({ name: "buffer", main: "index.js" }),
 				"node_modules/buffer/index.js": "module.exports = {};",
 			},
-			["p", "q", "buffer"],
+			{ copies: ["p", "q", "buffer"] },
 		);
 
 		expect(existsSync(join(server, "node_modules/buffer/index.js"))).toBe(true);
