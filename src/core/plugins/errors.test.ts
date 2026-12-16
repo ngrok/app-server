@@ -677,6 +677,37 @@ describe("errors on the server", () => {
 		]);
 	});
 
+	it("gives the sink no framework error that comes after the client left while the request ran", async () => {
+		const { events, sink } = recordingSink();
+		const entered = Promise.withResolvers<undefined>();
+		const gate = Promise.withResolvers<undefined>();
+		const finished = Promise.withResolvers<undefined>();
+		const { request } = await testServer({
+			plugins: [errors({ sink })],
+			render: async (_incoming, context) => {
+				const reportError = context.get("reportFrameworkError");
+				// Why one before the abort: the request reports while its client is there.
+				reportError?.(new Error("before the client left"));
+				entered.resolve(undefined);
+				await gate.promise;
+				// Why after: the client left while the loader ran, so this error is no failure.
+				reportError?.(new Error("after the client left"));
+				finished.resolve(undefined);
+				return new Response(null, { status: 500 });
+			},
+		});
+		const client = new AbortController();
+
+		const answer = request("/slow", { signal: client.signal }).catch(() => undefined);
+		await entered.promise;
+		client.abort();
+		gate.resolve(undefined);
+		await finished.promise;
+		await answer;
+
+		expect(events.map(({ message }) => message)).toStrictEqual(["before the client left"]);
+	});
+
 	it("gives the parent's sink a framework error of a sub-app with its own errors(), and the sub-app's sink none of the parent", async () => {
 		const { events, sink } = recordingSink();
 		const child = recordingSink();
