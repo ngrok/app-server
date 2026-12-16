@@ -61,6 +61,7 @@ export const host: HostRuntime = {
 	storage: {
 		run: (value, work) => storage.run(value, work),
 		get: () => storage.getStore(),
+		snapshot: () => AsyncLocalStorage.snapshot(),
 	},
 	gzip: gzipStream,
 	brotli: brotliStream,
