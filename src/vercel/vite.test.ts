@@ -85,7 +85,14 @@ describe("vercel", () => {
 			regions: ["iad1"],
 		});
 
-		host.output?.({ root, clientDirectory, entryFile, assetsPath: "/assets/", logger: quiet });
+		host.output?.({
+			root,
+			clientDirectory,
+			entryFile,
+			serverDirectory: dirname(entryFile),
+			assetsPath: "/assets/",
+			logger: quiet,
+		});
 
 		expect(filesUnder(output)).toStrictEqual([
 			"config.json",
@@ -152,6 +159,7 @@ describe("vercel", () => {
 			root: nested,
 			clientDirectory: join(nested, "dist/client"),
 			entryFile: join(nested, "dist/app-server.js"),
+			serverDirectory: dirname(join(nested, "dist/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -162,6 +170,40 @@ describe("vercel", () => {
 			"client/robots.txt",
 			"vercel-function.js",
 		]);
+	});
+
+	it("copies the build of each server environment, such as `rsc` next to `ssr`, and their node_modules", () => {
+		const site = mkdtempSync(join(tmpdir(), "app-server-vercel-environments-"));
+		onTestFinished(() => {
+			rmSync(site, { recursive: true, force: true });
+		});
+		write(join(site, "dist/ssr/app-server.js"), entrySource());
+		write(join(site, "dist/rsc/index.js"), "export default {};\n");
+		write(join(site, "dist/node_modules/react/index.js"), "module.exports = {};\n");
+		write(join(site, "dist/client/robots.txt"), "User-agent: *");
+
+		vercel().output?.({
+			root: site,
+			clientDirectory: join(site, "dist/client"),
+			entryFile: join(site, "dist/ssr/app-server.js"),
+			serverDirectory: join(site, "dist"),
+			assetsPath: "/assets/",
+			logger: quiet,
+		});
+		const func = join(site, ".vercel/output/functions/index.func");
+
+		expect(filesUnder(join(func, "dist"))).toStrictEqual([
+			"client/.app-server-files.json",
+			"client/robots.txt",
+			"node_modules/react/index.js",
+			"rsc/index.js",
+			"ssr/app-server.js",
+			"ssr/vercel-function.js",
+		]);
+
+		expect(JSON.parse(readFileSync(join(func, ".vc-config.json"), "utf8"))).toMatchObject({
+			handler: "dist/ssr/vercel-function.js",
+		});
 	});
 
 	it("keeps only the brotli copy of a file that has one in the function, and lists the size of each file and the time of the build", () => {
@@ -183,6 +225,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -224,6 +267,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -251,6 +295,7 @@ describe("vercel", () => {
 				root: custom,
 				clientDirectory: join(custom, "build/client"),
 				entryFile: join(custom, "build/server/app-server.js"),
+				serverDirectory: dirname(join(custom, "build/server/app-server.js")),
 				assetsPath: "/blog-assets/build/",
 				logger: quiet,
 			},
@@ -316,6 +361,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -396,6 +442,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -429,6 +476,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -462,6 +510,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: quiet,
 		});
@@ -497,6 +546,7 @@ describe("vercel", () => {
 			root: site,
 			clientDirectory: join(site, "build/client"),
 			entryFile: join(site, "build/server/app-server.js"),
+			serverDirectory: dirname(join(site, "build/server/app-server.js")),
 			assetsPath: "/assets/",
 			logger: {
 				info: (message) => {

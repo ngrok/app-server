@@ -8,6 +8,7 @@ import { exitAfterFlush } from "../node/exit.js";
 import { requestListener } from "../node/response-writer.js";
 import { parsePort } from "../node/tcp.js";
 import { SERVER_ENTRY_ID } from "../vite/entry-source.js";
+import type { AppServerPluginApi } from "../vite/entry-source.js";
 import { devUrlLines, devUrls } from "./dev-urls.js";
 import { forgetFailedLoads } from "./forget-failed-loads.js";
 import { loadEntry } from "./load-entry.js";
@@ -18,7 +19,8 @@ import { boundPort, listenFromPort } from "./start-port.js";
  * Runs the app in development: the same pipeline as production, with Vite in
  * middleware mode inside it.
  *
- * Each request loads the server entry through Vite's SSR runner, so an edit to
+ * Each request loads the server entry through the runner of the framework's
+ * server environment, `ssr` by default, so an edit to
  * a route or to the app's `server.ts` applies at once. The first load starts
  * when the server listens, so the first request waits only for the rest of it.
  * HMR shares the port. Vite's plugins get the CLI's HTTP server as
@@ -43,21 +45,31 @@ export async function start(): Promise<void> {
 		appType: "custom",
 		plugins: [shareHttpServer({ httpServer, resolvedUrls })],
 	});
-	// Why read it for each request: a Vite restart, such as after a config edit, replaces the environments.
-	const ssrRunner = () => {
-		const { ssr } = viteServer.environments;
-		if (ssr == null || !vite.isRunnableDevEnvironment(ssr)) {
-			throw new Error("Vite's SSR environment cannot run modules.");
+	// Why read it for each request: a Vite restart, such as after a config edit, replaces the
+	// environments and the plugin.
+	// Why a cache: each request reads the name, and only a restart gives a new config.
+	const environmentNames = new WeakMap<object, string>();
+	const serverRunner = () => {
+		const { config } = viteServer;
+		let name = environmentNames.get(config);
+		if (name == null) {
+			// Why `?.`: a stand-in plugin, such as in a test, has no `api`.
+			name = config.plugins.find(isAppServerPlugin)?.api?.serverEnvironment?.() ?? "ssr";
+			environmentNames.set(config, name);
 		}
-		return ssr.runner;
+		const environment = viteServer.environments[name];
+		if (environment == null || !vite.isRunnableDevEnvironment(environment)) {
+			throw new Error(`Vite's "${name}" environment cannot run modules.`);
+		}
+		return environment.runner;
 	};
-	ssrRunner();
 	if (!viteServer.config.plugins.some((plugin) => plugin.name === "@ngrok/app-server")) {
 		await viteServer.close();
 		throw new Error(
 			"`app-server start` needs the `appServer` plugin from @ngrok/app-server/vite in the Vite config.",
 		);
 	}
+	serverRunner();
 	const devServer = devServerStage(viteServer.middlewares, {
 		publicFiles: () => ({ directory: viteServer.config.publicDir, base: viteServer.config.base }),
 	});
@@ -67,7 +79,7 @@ export async function start(): Promise<void> {
 	const listener = requestListener(async (request, bindings) => {
 		try {
 			return await apps.serve(
-				await loadEntry(await ssrRunner().import(SERVER_ENTRY_ID)),
+				await loadEntry(await serverRunner().import(SERVER_ENTRY_ID)),
 				async (entry) => entry.fetchDev(request, { bindings, devServer }),
 			);
 		} catch (error) {
@@ -118,7 +130,7 @@ export async function start(): Promise<void> {
 	});
 	// Why now: the first request then waits only for the rest of the import of the server entry.
 	// Why hold it: the module-level code of the entry ran, and a stop signal can come before a request.
-	const runner = ssrRunner();
+	const runner = serverRunner();
 	void runner
 		.import(SERVER_ENTRY_ID)
 		.then(loadEntry)
@@ -213,6 +225,11 @@ function shareHttpServer({
 		},
 	};
 	return plugin;
+}
+
+/** Whether `plugin` is the `appServer` plugin, whose `api` gives the server environment. */
+function isAppServerPlugin(plugin: Plugin): plugin is Plugin<Partial<AppServerPluginApi>> {
+	return plugin.name === "@ngrok/app-server";
 }
 
 /** The hostname for Vite's `server.host`: `true` is every interface, and no value is `localhost`. */

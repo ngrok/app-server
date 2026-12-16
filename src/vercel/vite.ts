@@ -289,7 +289,7 @@ function cdnPrefixes(cdnPaths: readonly string[], assetsPath: string): string[] 
 
 /** Writes `.vercel/output` (the Build Output API, version 3) for one build. */
 function writeOutput(
-	{ root, clientDirectory, entryFile, assetsPath, logger }: HostOutput,
+	{ root, clientDirectory, entryFile, serverDirectory, assetsPath, logger }: HostOutput,
 	{ cdnPaths = [], cdnHeaders = {}, cdnPages = false, regions, memory, maxDuration }: VercelOptions,
 ): void {
 	const prefixes = cdnPrefixes(cdnPaths, assetsPath);
@@ -355,9 +355,10 @@ function writeOutput(
 	mkdirSync(dirname(listFile), { recursive: true });
 	writeFileSync(listFile, JSON.stringify(list));
 
-	// Why the whole server build: it runs with no install, and it keeps the client build's path.
-	const serverDirectory = dirname(entryFile);
-	const functionFile = join(serverDirectory, FUNCTION_FILE);
+	// Why the whole server directory: it holds the build of each server environment, such as `rsc`
+	// next to `ssr`, and their `node_modules`. It runs with no install, and it keeps the client
+	// build's path.
+	const functionFile = join(dirname(entryFile), FUNCTION_FILE);
 	cpSync(serverDirectory, join(functionDirectory, fromRoot(serverDirectory)), {
 		recursive: true,
 		// Why: a link that keeps its target can point at the build machine.

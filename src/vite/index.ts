@@ -46,6 +46,7 @@ import { reactRouterAdapter } from "../react-router/vite.js";
 import { tanstackStartAdapter } from "../tanstack-start/vite.js";
 import { writeCompileCache } from "./compile-cache.js";
 import { RESOLVED_SERVER_ENTRY_ID, SERVER_ENTRY_ID, serverEntrySource } from "./entry-source.js";
+import type { AppServerPluginApi } from "./entry-source.js";
 import {
 	copyPackages,
 	removeUntraced,
@@ -58,8 +59,8 @@ import {
 	readsOwnFiles,
 } from "./standalone.js";
 
-/** The Vite environment that builds the server. */
-const SERVER_ENVIRONMENT = "ssr";
+/** The Vite environment that runs the server entry when the framework adapter names none. */
+const DEFAULT_SERVER_ENVIRONMENT = "ssr";
 
 /** A bare import, such as `react` or `@scope/name/path`: not a path, a `\0` ID, or a `node:` or `virtual:` ID. */
 const BARE_IMPORT = /^[\w@][^:]*$/u;
@@ -118,6 +119,16 @@ export type FrameworkBuild = {
 	contentTypes?: Readonly<Record<string, string>>;
 	/** Whether a preview server runs the framework's prerender pass. */
 	isPrerenderPass: (server: PreviewServer) => boolean;
+	/**
+	 * The Vite environment that runs the server entry: `app-server start`
+	 * imports the entry through its runner, and the build writes the entry
+	 * into its build. A function gets the resolved config, so one adapter can
+	 * serve an app with React Server Components (`"rsc"`) and one without
+	 * (`"ssr"`). Each environment with `consumer: "server"` is part of the
+	 * server build, whichever one this is.
+	 * @default "ssr"
+	 */
+	serverEnvironment?: string | ((config: ResolvedConfig) => string);
 };
 
 /**
@@ -160,6 +171,14 @@ export type HostOutput = {
 	clientDirectory: string;
 	/** The server entry, such as `build/server/app-server.js`. */
 	entryFile: string;
+	/**
+	 * The directory that holds the build of each server environment, its
+	 * `node_modules`, and the server entry, such as `build/server`. A
+	 * framework with React Server Components builds two server environments,
+	 * such as `dist/rsc` and `dist/ssr`, and this is then their parent, `dist`.
+	 * It can hold the client build too.
+	 */
+	serverDirectory: string;
 	/**
 	 * The URL path of Vite's `build.assetsDir` in the client build, such as
 	 * `/assets/`. Its files have content hashes in their names.
@@ -275,12 +294,13 @@ function defaultApp(root: string): string | undefined {
  */
 const buildLoggers = new Map<string, Logger>();
 
-/** What a host's `output` gets for the build of `config`. */
-function hostOutput(config: ResolvedConfig): HostOutput {
+/** What a host's `output` gets for the build of `config`, whose server entry is in `serverEnvironment`. */
+function hostOutput(config: ResolvedConfig, serverEnvironment: string): HostOutput {
 	return {
 		root: config.root,
 		clientDirectory: outDir(config, "client"),
-		entryFile: join(outDir(config, SERVER_ENVIRONMENT), SERVER_ENTRY_FILE),
+		entryFile: join(outDir(config, serverEnvironment), SERVER_ENTRY_FILE),
+		serverDirectory: serverDirectoryOf(config),
 		assetsPath: assetsPathOf(config),
 		logger: buildLoggers.get(config.root) ?? config.logger,
 	};
@@ -324,9 +344,41 @@ function isJavaScriptFile(id: string): boolean {
 /** The dependency fields of the app's `package.json` that can name a package the server imports. */
 const APP_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "devDependencies"];
 
-/** Whether `environment` builds the server. */
-function isServerBuild(environment: Pick<Environment, "name" | "mode">): boolean {
-	return environment.name === SERVER_ENVIRONMENT && environment.mode === "build";
+/** Whether `environment` builds server code, such as `ssr`, or `rsc` of React Server Components. */
+function isServerBuild(environment: Pick<Environment, "config" | "mode">): boolean {
+	return environment.config.consumer === "server" && environment.mode === "build";
+}
+
+/**
+ * The directory that holds the build of each server environment of
+ * `config`: their nearest shared parent. Each one resolves the packages that
+ * stay external from its `node_modules`. It throws when that directory holds
+ * the Vite root, because the build would then replace the app's own
+ * `node_modules`.
+ *
+ * @example
+ * serverDirectoryOf(config); // => "/app/dist" for "/app/dist/rsc" and "/app/dist/ssr"
+ */
+function serverDirectoryOf(config: ResolvedConfig): string {
+	const directories = Object.entries(config.environments)
+		.filter(([, environment]) => environment.consumer === "server")
+		.map(([name]) => outDir(config, name));
+	let shared = directories[0] ?? outDir(config, DEFAULT_SERVER_ENVIRONMENT);
+	for (const directory of directories) {
+		while (
+			relative(shared, directory).startsWith("..") ||
+			isAbsolute(relative(shared, directory))
+		) {
+			shared = dirname(shared);
+		}
+	}
+	const toRoot = relative(shared, config.root);
+	if (!toRoot.startsWith("..") && !isAbsolute(toRoot)) {
+		throw new Error(
+			`@ngrok/app-server needs the builds of the server environments in one directory below the Vite root, for their shared node_modules. They are in ${directories.join(", ")}. Set each build.outDir in one directory, such as dist/rsc and dist/ssr.`,
+		);
+	}
+	return shared;
 }
 
 /**
@@ -369,6 +421,12 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 	// Why: a package that stays external after the bundle holds one of its peers gets a second copy.
 	const inBundle = new Set<string>();
 	/**
+	 * The packages that each server environment keeps external, by its name,
+	 * and the names of those that keep each file. Why: all server builds share
+	 * one `node_modules`, so each build writes the packages of all of them.
+	 */
+	const serverBuilds = new Map<string, { found: Map<string, string>; whole: Set<string> }>();
+	/**
 	 * Whether the bundled module `file` of package `name` must stay external:
 	 * the package is native, or `file` reads a file next to it. Then the
 	 * package and each of its peers stay external, so the bundle shares them.
@@ -402,17 +460,18 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 		// Why `pre`: Vite's resolver runs before a plugin with no `enforce`, so that plugin cannot keep
 		// a native package out of the bundle.
 		enforce: "pre",
-		config: (config, { command }) => {
-			const ssr = config.environments?.[SERVER_ENVIRONMENT]?.resolve;
+		// Why this hook: Vite gives it each environment with the app's `ssr` options in it, also an
+		// environment that a framework's plugin adds, such as `rsc`.
+		configEnvironment: (name, environment, { command }) => {
+			const consumer = environment.consumer ?? (name === "client" ? "client" : "server");
 			// Why a build only: in development, Vite loads each dependency from `node_modules`. Why not
 			// with the app's value: Vite merges `true` over a list, and `noExternal: true` wins over
 			// `external: true`, so the app's value then has no effect.
 			return command === "build" &&
-				config.ssr?.noExternal == null &&
-				ssr?.noExternal == null &&
-				config.ssr?.external !== true &&
-				ssr?.external !== true
-				? { ssr: { noExternal: true } }
+				consumer === "server" &&
+				environment.resolve?.noExternal == null &&
+				environment.resolve?.external !== true
+				? { resolve: { noExternal: true } }
 				: undefined;
 		},
 		buildStart() {
@@ -550,26 +609,47 @@ function standalone({ whole = [], omit = [] }: AppServerOptions["externals"] = {
 					}
 				}
 			}
-			const directory = outDir(this.environment.getTopLevelConfig(), SERVER_ENVIRONMENT);
-			const found = new Map<string, string>();
+			const config = this.environment.getTopLevelConfig();
+			const directory = serverDirectoryOf(config);
+			const own = new Map<string, string>();
 			for (const [name, source] of externals) {
 				if (source == null) {
 					this.environment.logger.warn(
 						`@ngrok/app-server cannot find "${name}", which stays external, so the server build does not hold it. The server fails if it imports "${name}".`,
 					);
 				} else {
+					own.set(name, source);
+				}
+			}
+			serverBuilds.set(this.environment.name, { found: own, whole: new Set(readByApp) });
+			const found = new Map<string, string>();
+			const kept = new Set(whole);
+			for (const build of serverBuilds.values()) {
+				for (const [name, source] of build.found) {
+					const known = found.get(name);
+					if (known != null && known !== source) {
+						throw new Error(
+							`@ngrok/app-server found two copies of "${name}" that stay external in two server builds, and their shared node_modules can hold one: ${known} and ${source}. Install one version of "${name}".`,
+						);
+					}
 					found.set(name, source);
+				}
+				for (const name of build.whole) {
+					kept.add(name);
 				}
 			}
 			const target = join(directory, "node_modules");
 			rmSync(target, { recursive: true, force: true });
 			const copied = copyPackages(found, target, { omit: new Set(omit) });
-			const kept = new Set([...whole, ...readByApp]);
-			await removeUntraced(
-				directory,
-				copied,
-				({ name, source }) => kept.has(name) || isNative(source),
-			);
+			// Why each server build and not the whole directory: it can hold the client build.
+			const builds = Object.entries(config.environments)
+				.filter(([, environment]) => environment.consumer === "server")
+				.map(([name]) => outDir(config, name))
+				.filter((build) => existsSync(build));
+			await removeUntraced(directory, copied, {
+				whole: ({ name, source }) => kept.has(name) || isNative(source),
+				builds,
+			});
 			writeFileSync(join(directory, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
 			if (found.size > 0) {
 				this.environment.logger.info(
@@ -997,11 +1077,19 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			);
 		}
 	}
-	// Why one value: `configResolved` sets all three, so no hook sees a config with no framework.
+	// Why one value: `configResolved` sets each field, so no hook sees a config with no framework.
 	let resolved:
-		| { config: ResolvedConfig; framework: FrameworkBuild; appModule: string | undefined }
+		| {
+				config: ResolvedConfig;
+				framework: FrameworkBuild;
+				appModule: string | undefined;
+				/** The Vite environment that runs the server entry. */
+				serverEnvironment: string;
+		  }
 		| undefined;
 	let clientBuild: ClientBuild | undefined;
+	/** The Vite environment that runs the server entry, also for a hook that runs before `configResolved`. */
+	const entryEnvironment = () => resolved?.serverEnvironment ?? DEFAULT_SERVER_ENVIRONMENT;
 	/**
 	 * The server entry that this build wrote. Why a record, and not a file that
 	 * exists: an earlier build can leave an entry, and a build of the client
@@ -1032,12 +1120,13 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				if (compileCache && serverEntryFile != null) {
 					writeCompileCache(serverEntryFile, { logger: builder.config.logger });
 				}
-				host.output?.(hostOutput(builder.config));
+				host.output?.(hostOutput(builder.config, entryEnvironment()));
 			},
 		},
 	};
-	const main: Plugin = {
+	const main: Plugin<AppServerPluginApi> = {
 		name: "@ngrok/app-server",
+		api: { serverEnvironment: entryEnvironment },
 		// Why a `define`: Vite then writes the path into each build, so the server build has it in a
 		// prerender pass, which runs with no server entry.
 		config: () =>
@@ -1052,17 +1141,31 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 					`@ngrok/app-server serves a build at "/" only, and this config has the base "${config.base}".`,
 				);
 			}
+			const { serverEnvironment = DEFAULT_SERVER_ENVIRONMENT } = framework;
+			const name =
+				typeof serverEnvironment === "function" ? serverEnvironment(config) : serverEnvironment;
+			// Why only for a name that the adapter gives: a build of the client alone has no `ssr`.
+			if (framework.serverEnvironment != null && config.environments[name]?.consumer !== "server") {
+				throw new Error(
+					`@ngrok/app-server runs the server entry in the Vite environment "${name}", and this config has no server environment of that name. Its server environments are ${Object.keys(
+						config.environments,
+					)
+						.filter((each) => config.environments[each]?.consumer === "server")
+						.join(", ")}.`,
+				);
+			}
 			resolved = {
 				config,
 				framework,
 				appModule:
 					options.app == null ? defaultApp(config.root) : resolve(config.root, options.app),
+				serverEnvironment: name,
 			};
 		},
 		async buildStart() {
 			// Why a chunk and not an input: the framework's own entry stays the same, and its prerender
 			// preview reads that entry.
-			if (isServerBuild(this.environment)) {
+			if (isServerBuild(this.environment) && this.environment.name === entryEnvironment()) {
 				this.emitFile({ type: "chunk", id: SERVER_ENTRY_ID, fileName: SERVER_ENTRY_FILE });
 			}
 			// Why here and not `existsSync` in `configResolved`: Vite's resolver adds the extension, so
@@ -1079,9 +1182,13 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			}
 		},
 		writeBundle(output, bundle) {
-			if (isServerBuild(this.environment) && SERVER_ENTRY_FILE in bundle) {
+			if (
+				isServerBuild(this.environment) &&
+				this.environment.name === entryEnvironment() &&
+				SERVER_ENTRY_FILE in bundle
+			) {
 				serverEntryFile = join(
-					output.dir ?? outDir(this.environment.config, SERVER_ENVIRONMENT),
+					output.dir ?? outDir(this.environment.config, this.environment.name),
 					SERVER_ENTRY_FILE,
 				);
 			}
@@ -1106,8 +1213,9 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			}
 		},
 		renderStart(output) {
-			// Why: the server entry uses `import.meta.url`, and the CLI loads it as an ES module.
-			if (this.environment.name === SERVER_ENVIRONMENT && output.format !== "es") {
+			// Why each server build: the server entry uses `import.meta.url`, the CLI loads it as an ES
+			// module, and the `package.json` of the server builds makes each `.js` file an ES module.
+			if (isServerBuild(this.environment) && output.format !== "es") {
 				throw new Error(
 					`@ngrok/app-server needs an ES module server build, and this build has the format "${output.format}".`,
 				);
@@ -1118,9 +1226,9 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			if (id !== RESOLVED_SERVER_ENTRY_ID || resolved == null) {
 				return null;
 			}
-			const { config, framework, appModule } = resolved;
+			const { config, framework, appModule, serverEnvironment } = resolved;
 			const clientDirectory = outDir(config, "client");
-			const serverDirectory = outDir(config, SERVER_ENVIRONMENT);
+			const serverDirectory = outDir(config, serverEnvironment);
 			const fromClient = relative(clientDirectory, serverDirectory);
 			// Why: the static stages serve each file in the client build, so they would serve the server's
 			// code. Why a build only: development serves no build directory.
@@ -1153,7 +1261,7 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				// Why the preview's config: the framework starts the preview with a new instance of this plugin.
 				capture(server, {
 					...copyOptions(server.config),
-					afterPass: () => host.output?.(hostOutput(server.config)),
+					afterPass: () => host.output?.(hostOutput(server.config, entryEnvironment())),
 				});
 			}
 		},

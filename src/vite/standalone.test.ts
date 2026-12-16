@@ -243,7 +243,7 @@ describe("removeUntraced", () => {
 		await removeUntraced(
 			server,
 			new Map(copies.map((each) => [join(server, "node_modules", each), copy(each)])),
-			() => false,
+			{ whole: () => false },
 		);
 		return server;
 	}

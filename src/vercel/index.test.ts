@@ -355,6 +355,7 @@ function deploy(site: string, files: Readonly<Record<string, string | Uint8Array
 		root: site,
 		clientDirectory: client,
 		entryFile: join(site, "build/server/app-server.js"),
+		serverDirectory: dirname(join(site, "build/server/app-server.js")),
 		assetsPath: "/assets/",
 		logger: { info: () => {}, warn: () => {} },
 	});

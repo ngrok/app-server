@@ -8,6 +8,16 @@ import type { FrameworkBuild, HostBuild } from "./index.js";
  */
 export const COMPILE_CACHE_DIRECTORY = ".compile-cache";
 
+/**
+ * The `api` of the `appServer` Vite plugin, which `app-server start` reads.
+ * Why a function: the plugin knows the environment only after Vite resolves
+ * the config.
+ */
+export type AppServerPluginApi = {
+	/** The Vite environment that runs the server entry, such as `ssr`. */
+	serverEnvironment: () => string;
+};
+
 /** The module ID of the server entry that `appServer` generates. */
 export const SERVER_ENTRY_ID = "virtual:@ngrok/app-server/entry";
 /** What the plugin resolves {@link SERVER_ENTRY_ID} to. Why `\0`: no other plugin then loads or transforms the ID as a file. */
