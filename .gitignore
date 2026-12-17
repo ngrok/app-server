@@ -186,6 +186,8 @@ test/fixtures/client-errors/.react-router
 test/fixtures/tanstack-start/dist
 test/fixtures/tanstack-start/src/routeTree.gen.ts
 test/fixtures/tanstack-start/.tanstack
+test/fixtures/react-router-rsc/build
+test/fixtures/react-router-rsc/.react-router
 
 # Amp orb portal metadata
 .amp/portals/*

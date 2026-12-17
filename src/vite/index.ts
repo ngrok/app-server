@@ -42,7 +42,7 @@ import type { Encoding } from "../core/compression.js";
 import { contentType } from "../core/static-files.js";
 import { scriptHashesOf } from "../node/script-hashes.js";
 import { node } from "../node/vite.js";
-import { reactRouterAdapter } from "../react-router/vite.js";
+import { reactRouterAdapter, reactRouterRscAdapter } from "../react-router/vite.js";
 import { tanstackStartAdapter } from "../tanstack-start/vite.js";
 import { writeCompileCache } from "./compile-cache.js";
 import { RESOLVED_SERVER_ENTRY_ID, SERVER_ENTRY_ID, serverEntrySource } from "./entry-source.js";
@@ -95,8 +95,13 @@ const UNCAPTURED_HEADERS = new Set([
  * `reactRouterAdapter()` from `@ngrok/app-server/react-router/vite`.
  */
 export type FrameworkBuild = {
-	/** The Vite ID of the framework's server module, such as `virtual:react-router/server-build`. */
-	serverModule: string;
+	/**
+	 * The Vite ID of the framework's server module, such as
+	 * `virtual:react-router/server-build`. A function gets the resolved
+	 * config, for a module that the config names, such as the `rsc` entry
+	 * of React Router RSC Framework Mode, which an app can replace.
+	 */
+	serverModule: string | ((config: ResolvedConfig) => string);
 	/**
 	 * The module whose `runtime` export makes the run side. The server entry
 	 * calls `runtime(serverModule, { ...runtimeOptions, mode })`. The call
@@ -260,6 +265,7 @@ const FRAMEWORKS = [
 	// this one, which serves the server module.
 	{ plugin: "react-router:virtual-modules", adapter: reactRouterAdapter },
 	{ plugin: "tanstack-react-start:config", adapter: tanstackStartAdapter },
+	{ plugin: "react-router/rsc", adapter: reactRouterRscAdapter },
 ];
 
 /** The adapter of the one built-in framework whose plugin is in the Vite config. */
@@ -268,12 +274,12 @@ function detectFramework(plugins: readonly Plugin[]): FrameworkBuild {
 	const [found, ...others] = FRAMEWORKS.filter(({ plugin }) => names.has(plugin));
 	if (found == null) {
 		throw new Error(
-			"@ngrok/app-server found no React Router or TanStack Start plugin in the Vite config. Add the framework's plugin, or pass `framework` to `appServer`.",
+			"@ngrok/app-server found no React Router, React Router RSC, or TanStack Start plugin in the Vite config. Add the framework's plugin, or pass `framework` to `appServer`.",
 		);
 	}
 	if (others.length > 0) {
 		throw new Error(
-			"@ngrok/app-server found the React Router and the TanStack Start plugins in the Vite config. Pass `framework` to `appServer`.",
+			`@ngrok/app-server found the plugins of more than one framework in the Vite config: ${[found, ...others].map(({ plugin }) => plugin).join(", ")}. Pass \`framework\` to \`appServer\`.`,
 		);
 	}
 	return found.adapter();
@@ -1144,6 +1150,8 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				appModule: string | undefined;
 				/** The Vite environment that runs the server entry. */
 				serverEnvironment: string;
+				/** The Vite ID of the framework's server module. */
+				serverModule: string;
 		  }
 		| undefined;
 	let clientBuild: ClientBuild | undefined;
@@ -1219,6 +1227,10 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 				appModule:
 					options.app == null ? defaultApp(config.root) : resolve(config.root, options.app),
 				serverEnvironment: name,
+				serverModule:
+					typeof framework.serverModule === "function"
+						? framework.serverModule(config)
+						: framework.serverModule,
 			};
 		},
 		async buildStart() {
@@ -1285,7 +1297,7 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			if (id !== RESOLVED_SERVER_ENTRY_ID || resolved == null) {
 				return null;
 			}
-			const { config, framework, appModule, serverEnvironment } = resolved;
+			const { config, framework, appModule, serverEnvironment, serverModule } = resolved;
 			const clientDirectory = outDir(config, "client");
 			const serverDirectory = outDir(config, serverEnvironment);
 			// Why: the static stages serve each file in the client build, so they would serve the server's
@@ -1309,7 +1321,7 @@ export function appServer(options: AppServerOptions = {}): Plugin[] {
 			// Why a URL in a build: the build can move, and the client build stays next to it.
 			const fromEntry = relative(serverDirectory, clientDirectory).replaceAll("\\", "/");
 			return serverEntrySource({
-				framework,
+				framework: { ...framework, serverModule },
 				host,
 				appModule,
 				clientErrorsPath,

@@ -34,6 +34,7 @@ const portArgs = ["dist/cli.js", "serve", "test/fixtures/port-entry.js"];
 const devDirectory = join(import.meta.dirname, "fixtures/dev");
 const reactRouterDirectory = join(import.meta.dirname, "fixtures/react-router");
 const tanstackStartDirectory = join(import.meta.dirname, "fixtures/tanstack-start");
+const reactRouterRscDirectory = join(import.meta.dirname, "fixtures/react-router-rsc");
 const binDirectory = join(import.meta.dirname, "../node_modules/.bin");
 const cliPath = join(import.meta.dirname, "../dist/cli.js");
 
@@ -828,6 +829,93 @@ async function checkReactRouter(runtime: string): Promise<void> {
 	}
 }
 
+/**
+ * Checks a React Router RSC Framework Mode app at `base`: each script of a
+ * rendered page has the nonce of its CSP header, a server component reads
+ * `requestContext()`, and a Flight payload is a data request. In a build,
+ * `/about` and its `.rsc` file come from the prerender pass.
+ */
+async function checkRscPages(base: string, { built }: { built: boolean }): Promise<void> {
+	const page = await fetch(new URL("/", base), { headers: { "X-Request-Id": "rsc-1" } });
+	const html = await page.text();
+	assert.match(
+		html,
+		/data-request-id="rsc-1">RSC home/u,
+		"a server component reads requestContext()",
+	);
+	const nonce = /'nonce-(?<nonce>[^']+)'/u.exec(page.headers.get("content-security-policy") ?? "")
+		?.groups?.nonce;
+	const scripts = [...html.matchAll(/<script(?<attributes>[^>]*)>/gu)].map(
+		(match) => match.groups?.attributes ?? "",
+	);
+	assert.ok(nonce != null && scripts.length > 0, "a rendered page gets a nonce and has scripts");
+	for (const attributes of scripts) {
+		assert.ok(attributes.includes(`nonce="${nonce}"`), "each script has the nonce of the header");
+	}
+	const payload = await fetch(new URL("/_.rsc", base));
+	assert.equal(payload.headers.get("content-type"), "text/x-component");
+	assert.equal(
+		payload.headers.get("cache-control"),
+		"private, no-cache",
+		"a Flight payload is a data request",
+	);
+	await payload.text();
+	const about = await fetch(new URL("/about", base));
+	assert.match(await about.text(), /RSC about/u);
+	if (built) {
+		assert.match(
+			about.headers.get("content-security-policy") ?? "",
+			/'sha256-/u,
+			"a prerendered page gets the hashes of its scripts",
+		);
+		const aboutPayload = await fetch(new URL("/about.rsc", base));
+		assert.equal(aboutPayload.headers.get("content-type"), "text/x-component");
+		assert.match(
+			aboutPayload.headers.get("etag") ?? "",
+			/^W\//u,
+			"the prerendered payload comes from its file",
+		);
+		await aboutPayload.text();
+	}
+}
+
+/** The React Router RSC app, its build alone: the rsc build and the ssr build run with no install. */
+async function checkReactRouterRsc(runtime: string): Promise<void> {
+	const deployed = realpathSync(mkdtempSync(join(tmpdir(), "app-server-deployed-")));
+	cpSync(join(reactRouterRscDirectory, "build"), join(deployed, "build"), { recursive: true });
+	const { child, url } = startServer(runtime, ["build/server/app-server.js"], { cwd: deployed });
+	try {
+		await checkRscPages(await url, { built: true });
+		await stopCleanly(child, "the React Router RSC build alone");
+		process.stdout.write(`ok ${runtime} react-router-rsc standalone\n`);
+	} finally {
+		child.kill("SIGKILL");
+		rmSync(deployed, { recursive: true, force: true });
+	}
+}
+
+/** The React Router RSC app in `app-server start`: the framework adapter answers each page. */
+async function checkReactRouterRscStart(): Promise<void> {
+	const { child, url, lines } = startServer("node", [cliPath, "start", "--port", "0"], {
+		cwd: reactRouterRscDirectory,
+		env: { HOST: "127.0.0.1" },
+	});
+	try {
+		await checkRscPages(await url, { built: false });
+		assert.ok(
+			lines.some((line) => line.message === "request" && line["http.url_details.path"] === "/"),
+			"the access log has the page",
+		);
+		// Why SIGINT, as the other checks of `start`: on SIGTERM, `start` exits with 143 on main too.
+		const exitCode = exited(child, 10_000);
+		child.kill("SIGINT");
+		assert.equal(await exitCode, 0, "`start` of the React Router RSC app stops cleanly");
+		process.stdout.write("ok node react-router-rsc start\n");
+	} finally {
+		child.kill("SIGKILL");
+	}
+}
+
 /** The script that serves a Vercel Function's handler on `node:http`, as Vercel's Node.js launcher does. */
 const VERCEL_LAUNCHER = `
 const { createServer } = await import("node:http");
@@ -1099,9 +1187,11 @@ for (const runtime of selected.length > 0 ? selected : Object.keys(commands)) {
 		await checkStartHttpsOff();
 		await checkStartEntryAtListen();
 		await checkLoadedModules();
+		await checkReactRouterRscStart();
 	}
 	await checkReactRouter(runtime);
 	await checkTanstackStart(runtime);
+	await checkReactRouterRsc(runtime);
 	for (const app of standaloneApps) {
 		await checkStandalone(runtime, app);
 	}

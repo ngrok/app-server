@@ -120,9 +120,30 @@ describe("appServer with no options", () => {
 		expect(entry).toContain('import("@ngrok/app-server/tanstack-start"),');
 	});
 
+	it("uses the React Router RSC adapter, in the rsc environment with the app's rsc entry, when the config has its plugin", async () => {
+		const entry = await serverEntry(undefined, {
+			plugins: [
+				{
+					name: "react-router/rsc",
+					config: () => ({
+						environments: {
+							rsc: {
+								consumer: "server",
+								build: { rolldownOptions: { input: { index: "/app/entry.rsc.tsx" } } },
+							},
+						},
+					}),
+				},
+			],
+		});
+
+		expect(entry).toContain('import("/app/entry.rsc.tsx"),');
+		expect(entry).toContain('import("@ngrok/app-server/react-router/rsc"),');
+	});
+
 	it("fails for a config with no framework plugin, and says to pass `framework`", async () => {
 		await expect(serverEntry(undefined)).rejects.toThrow(
-			"found no React Router or TanStack Start plugin in the Vite config. Add the framework's plugin, or pass `framework` to `appServer`.",
+			"found no React Router, React Router RSC, or TanStack Start plugin in the Vite config. Add the framework's plugin, or pass `framework` to `appServer`.",
 		);
 	});
 
@@ -632,7 +653,7 @@ describe("appServer", () => {
 	it("generates an entry that the bundle's copy of the package makes from the adapters", () => {
 		expect(
 			serverEntrySource({
-				framework: reactRouterAdapter(),
+				framework: { ...reactRouterAdapter(), serverModule: "virtual:react-router/server-build" },
 				host: node(),
 				appModule: "/app/server.ts",
 				clientDirectory: "CLIENT",
@@ -902,7 +923,11 @@ describe("appServer", () => {
 	it("passes the framework's runtime options to its runtime", () => {
 		expect(
 			serverEntrySource({
-				framework: { ...reactRouterAdapter(), runtimeOptions: "{ serverFnBase: BASE }" },
+				framework: {
+					...reactRouterAdapter(),
+					serverModule: "virtual:react-router/server-build",
+					runtimeOptions: "{ serverFnBase: BASE }",
+				},
 				host: node(),
 				appModule: undefined,
 				clientDirectory: "CLIENT",

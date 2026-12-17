@@ -28,6 +28,7 @@ export default defineConfig({
 		node: "./src/node/index.ts",
 		"node-vite": "./src/node/vite.ts",
 		"react-router": "./src/react-router/index.ts",
+		"react-router-rsc": "./src/react-router/rsc.ts",
 		"react-router-vite": "./src/react-router/vite.ts",
 		"tanstack-start": "./src/tanstack-start/index.ts",
 		"tanstack-start-vite": "./src/tanstack-start/vite.ts",

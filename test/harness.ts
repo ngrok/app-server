@@ -111,7 +111,7 @@ export function startServer(
  * Builds the framework fixture apps of the checkout at `root` with its built package.
  *
  * @example
- * buildFixtures("base"); // builds base/test/fixtures/react-router and base/test/fixtures/tanstack-start
+ * buildFixtures("base"); // builds each framework fixture of base/test/fixtures
  */
 export function buildFixtures(root = packageDirectory): void {
 	const bin = join(root, "node_modules/.bin");
@@ -121,6 +121,10 @@ export function buildFixtures(root = packageDirectory): void {
 	});
 	execFileSync(`${bin}/vite`, ["build"], {
 		cwd: join(root, "test/fixtures/tanstack-start"),
+		stdio: ["ignore", "ignore", "inherit"],
+	});
+	execFileSync(`${bin}/vite`, ["build"], {
+		cwd: join(root, "test/fixtures/react-router-rsc"),
 		stdio: ["ignore", "ignore", "inherit"],
 	});
 }
