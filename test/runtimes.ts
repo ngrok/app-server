@@ -483,7 +483,11 @@ async function checkStart(): Promise<void> {
 			"`start` reports a port in use through Vite's logger, in the words of `vite dev`",
 		);
 		const page = await fetch(new URL("/", base));
-		assert.equal(await page.text(), "rendered");
+		assert.equal(
+			await page.text(),
+			"rendered",
+			"the framework adapter answers a page before the post middleware of a Vite plugin",
+		);
 		assert.ok(
 			lines.some(
 				(line) =>
@@ -508,6 +512,11 @@ async function checkStart(): Promise<void> {
 			await (await fetch(new URL("/restart", base))).json(),
 			[base],
 			"a Vite plugin reads `server.resolvedUrls` after a Vite restart",
+		);
+		assert.equal(
+			await (await fetch(new URL("/", base))).text(),
+			"rendered",
+			"the framework adapter answers a page before the post middleware of a Vite plugin after a Vite restart",
 		);
 		// Why: the `exit` event can come before the last stdout line.
 		const stdoutEnded = new Promise<void>((resolve) => {
