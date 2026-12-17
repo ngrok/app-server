@@ -17,6 +17,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
+	createBuilder,
 	createLogger,
 	createServer as createViteServer,
 	build as viteBuild,
@@ -683,7 +684,7 @@ describe("appServer", () => {
 		await (typeof buildStart === "object" ? buildStart.handler : buildStart)?.call(
 			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the environment and `emitFile`.
 			{
-				environment: { name: "ssr", mode: "build" },
+				environment: { name: "ssr", mode: "build", config: { consumer: "server" } },
 				emitFile: (file: unknown) => emitted.push(file),
 			} as never,
 			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads no option.
@@ -698,7 +699,7 @@ describe("appServer", () => {
 				config: {
 					root: directory,
 					build: { outDir: "build/client", assetsDir: "assets" },
-					environments: { ssr: { build: { outDir: "build/server" } } },
+					environments: { ssr: { consumer: "server", build: { outDir: "build/server" } } },
 				},
 			} as never,
 		);
@@ -708,6 +709,47 @@ describe("appServer", () => {
 		expect(DEFAULT_BUILD_PATHS.map((path) => join(directory, path))).toContain(entryFiles[0]);
 
 		rmSync(directory, { recursive: true, force: true });
+	});
+
+	it("writes the server entry into the environment that the adapter names, and fails for a name with no server environment", async () => {
+		const framework = { ...reactRouterAdapter(), serverEnvironment: () => "rsc" };
+		const [main] = appServer({ framework, host: node() });
+		await resolveConfig(
+			{
+				root,
+				configFile: false,
+				logLevel: "silent",
+				plugins: [main],
+				environments: { rsc: { consumer: "server" } },
+			},
+			"build",
+		);
+		const emitted: string[] = [];
+		const buildStart = main?.buildStart;
+		for (const name of ["ssr", "rsc"]) {
+			await (typeof buildStart === "object" ? buildStart.handler : buildStart)?.call(
+				// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the environment and `emitFile`.
+				{
+					environment: { name, mode: "build", config: { consumer: "server" } },
+					emitFile: () => emitted.push(name),
+				} as never,
+				// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads no option.
+				{} as never,
+			);
+		}
+
+		expect(emitted).toStrictEqual(["rsc"]);
+		await expect(
+			resolveConfig(
+				{
+					root,
+					configFile: false,
+					logLevel: "silent",
+					plugins: appServer({ framework: { ...reactRouterAdapter(), serverEnvironment: "rsc" } }),
+				},
+				"build",
+			),
+		).rejects.toThrow('runs the server entry in the Vite environment "rsc"');
 	});
 
 	it.each([
@@ -730,7 +772,7 @@ describe("appServer", () => {
 			const config = {
 				root: directory,
 				build: { outDir: "build/client", assetsDir: "assets" },
-				environments: { ssr: { build: { outDir: "build/server" } } },
+				environments: { ssr: { consumer: "server", build: { outDir: "build/server" } } },
 				logger: createLogger("silent"),
 			};
 			const [main, postStep] = appServer({ framework: reactRouterAdapter() });
@@ -739,7 +781,9 @@ describe("appServer", () => {
 				const writeBundle = main?.writeBundle;
 				await (typeof writeBundle === "object" ? writeBundle.handler : writeBundle)?.call(
 					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the environment.
-					{ environment: { name: "ssr", mode: "build", config } } as never,
+					{
+						environment: { name: "ssr", mode: "build", config: { ...config, consumer: "server" } },
+					} as never,
 					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only `dir`.
 					{ dir: join(directory, "build/server") } as never,
 					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the hook reads only the file names.
@@ -880,7 +924,11 @@ describe("appServer", () => {
 					root,
 					base: "/",
 					build: { outDir: "build" },
-					environments: { client: build("build"), ssr: build("build/server") },
+					environments: {
+						client: build("build"),
+						ssr: { ...build("server"), consumer: "server" },
+						rsc: { ...build("build/rsc"), consumer: "server" },
+					},
 				},
 			],
 		);
@@ -895,7 +943,7 @@ describe("appServer", () => {
 
 		expect(() => {
 			loadEntry("build");
-		}).toThrow("needs the server build outside the client build");
+		}).toThrow('the build of the "rsc" environment is in');
 		// Why: development serves no build directory, so a config can share one there.
 		expect(() => {
 			loadEntry("dev");
@@ -908,10 +956,11 @@ describe("appServer", () => {
 		const handler = typeof renderStart === "function" ? renderStart : renderStart?.handler;
 
 		expect(() => {
-			Reflect.apply(handler ?? (() => {}), { environment: { name: "ssr" } }, [
-				{ format: "cjs" },
-				{},
-			]);
+			Reflect.apply(
+				handler ?? (() => {}),
+				{ environment: { name: "ssr", mode: "build", config: { consumer: "server" } } },
+				[{ format: "cjs" }, {}],
+			);
 		}).toThrow('needs an ES module server build, and this build has the format "cjs"');
 	});
 
@@ -1278,6 +1327,117 @@ describe("appServer in a server build", () => {
 			expect(values).toStrictEqual([true, true]);
 		},
 	);
+
+	it.each([{ parallel: false }, { parallel: true }])(
+		"copies the external packages of each server environment into one node_modules that each build resolves: %j",
+		async ({ parallel }) => {
+			const project = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-environments-")));
+			const deployed = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-deployed-")));
+			onTestFinished(() => {
+				rmSync(project, { recursive: true, force: true });
+				rmSync(deployed, { recursive: true, force: true });
+			});
+			writeFiles(project, {
+				"package.json": JSON.stringify({ type: "module" }),
+				// Why a computed path: the `ssr` build loads the `rsc` build at run time, as plugin-rsc does.
+				"entry.js": [
+					'import { ssrOnly } from "ssr-only";',
+					'const rsc = ["..", "rsc", "rsc.js"].join("/");',
+					"export const values = [ssrOnly, (await import(rsc)).value];",
+				].join("\n"),
+				"rsc.js": 'import { rscOnly } from "rsc-only";\nexport const value = rscOnly;',
+				...commonJsPackage("ssr-only", 'exports.ssrOnly = "ssr";'),
+				...commonJsPackage("rsc-only", 'exports.rscOnly = "rsc";'),
+			});
+			const builder = await createBuilder({
+				root: project,
+				configFile: false,
+				logLevel: "silent",
+				plugins: [standalonePlugin()],
+				// Why both: a framework can build its server environments one after the other, or at once.
+				builder: {
+					buildApp: async (app) => {
+						const { environments } = app;
+						const servers = [environments.ssr, environments.rsc].filter((each) => each != null);
+						if (parallel) {
+							await Promise.all(servers.map(async (each) => app.build(each)));
+						} else {
+							for (const each of servers) {
+								await app.build(each);
+							}
+						}
+					},
+				},
+				environments: {
+					client: { build: { outDir: "dist/client", rolldownOptions: { input: "entry.js" } } },
+					ssr: {
+						resolve: { external: ["ssr-only"] },
+						build: { outDir: "dist/ssr", rolldownOptions: { input: "entry.js" } },
+					},
+					rsc: {
+						resolve: { external: ["rsc-only"] },
+						build: { outDir: "dist/rsc", rolldownOptions: { input: "rsc.js" } },
+					},
+				},
+			});
+			await builder.buildApp();
+			// Why a copy: no `node_modules` is above the temporary directory, so the build must hold each package.
+			cpSync(join(project, "dist"), join(deployed, "dist"), { recursive: true });
+			const url = pathToFileURL(join(deployed, "dist/ssr/entry.js")).href;
+			const output = execFileSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"-e",
+					`console.log(JSON.stringify((await import("${url}")).values))`,
+				],
+				{ encoding: "utf8" },
+			);
+
+			expect(JSON.parse(output)).toStrictEqual(["ssr", "rsc"]);
+			expect(readdirSync(join(deployed, "dist/node_modules")).toSorted()).toStrictEqual([
+				"rsc-only",
+				"ssr-only",
+			]);
+			expect(existsSync(join(deployed, "dist/ssr/node_modules"))).toBe(false);
+		},
+	);
+
+	it("stops a build whose server builds share no directory below the Vite root, and removes no node_modules outside it", async () => {
+		const parent = realpathSync(mkdtempSync(join(tmpdir(), "app-server-vite-outside-")));
+		onTestFinished(() => {
+			rmSync(parent, { recursive: true, force: true });
+		});
+		const project = join(parent, "app");
+		writeFiles(project, {
+			"package.json": JSON.stringify({ type: "module" }),
+			"entry.js": "export {};",
+		});
+		writeFiles(parent, { "node_modules/kept/index.js": "" });
+		const builder = await createBuilder({
+			root: project,
+			configFile: false,
+			logLevel: "silent",
+			plugins: [standalonePlugin()],
+			builder: {
+				buildApp: async (app) => {
+					const { environments } = app;
+					if (environments.ssr != null) {
+						await app.build(environments.ssr);
+					}
+				},
+			},
+			environments: {
+				ssr: {
+					build: { outDir: "../ssr", emptyOutDir: true, rolldownOptions: { input: "entry.js" } },
+				},
+				rsc: { build: { outDir: "../rsc", rolldownOptions: { input: "entry.js" } } },
+			},
+		});
+
+		await expect(builder.buildApp()).rejects.toThrow("in one directory below the Vite root");
+		expect(existsSync(join(parent, "node_modules/kept/index.js"))).toBe(true);
+	});
 
 	it("builds when a function external throws for a package with no importer", async () => {
 		const external = (id: string, importer: string | undefined) => {

@@ -276,13 +276,23 @@ export const RESOLVE_CALL =
  * makes nothing opaque. Why `whole`: a native package can load a library through the
  * system's loader, such as `sharp` loads libvips, and a trace cannot see it.
  *
+ * The trace starts from each module in `builds`, the build directories of
+ * the server environments in `serverDirectory`, default `serverDirectory`
+ * itself. Why not each module of `serverDirectory`: it can hold the client
+ * build too.
+ *
  * @example
- * await removeUntraced("/app/build/server", copied, (copy) => isNativePackage(copy.source));
+ * await removeUntraced("/app/build/server", copied, {
+ *   whole: (copy) => isNativePackage(copy.source),
+ * });
  */
 export async function removeUntraced(
 	serverDirectory: string,
 	copied: ReadonlyMap<string, CopiedPackage>,
-	whole: (copy: CopiedPackage) => boolean,
+	{
+		whole,
+		builds = [serverDirectory],
+	}: { whole: (copy: CopiedPackage) => boolean; builds?: readonly string[] },
 ): Promise<void> {
 	const kept = new Set<string>();
 	const keep = (destination: string) => {
@@ -303,14 +313,17 @@ export async function removeUntraced(
 	}
 	// Why not a static import: the tracer loads Vite's parser, and only a build that removes files uses it.
 	const { trace } = await import("./trace.js");
-	const modules = ownFiles(serverDirectory).filter((file) => /\.[cm]?js$/u.test(file));
-	const { files, opaque } = trace(modules, serverDirectory);
-	const compileCache = join(serverDirectory, COMPILE_CACHE_DIRECTORY);
+	// Why a set: a build directory can hold another, as React Router's `rsc` build holds `__ssr_build`.
+	const modules = new Set(
+		builds.flatMap((build) => ownFiles(build).filter((file) => /\.[cm]?js$/u.test(file))),
+	);
+	const { files, opaque } = trace([...modules], serverDirectory);
+	const compileCaches = new Set(builds.map((build) => join(build, COMPILE_CACHE_DIRECTORY)));
 	const opaquePaths = [...opaque]
 		// Why: the URL of a directory, such as `new URL("./", import.meta.url)`, ends in a separator.
 		.map((each) => resolve(each))
 		// Why not the compile cache: the entry names its directory for Node.js, and it holds no module.
-		.filter((path) => path !== compileCache);
+		.filter((path) => !compileCaches.has(path));
 	for (const path of opaquePaths) {
 		const owner = ancestors(path).find((directory) => copied.has(directory));
 		const inside = [...copied.keys()].filter((copy) => copy.startsWith(path + sep));
@@ -318,7 +331,9 @@ export async function removeUntraced(
 		const all =
 			owner == null &&
 			inside.length === 0 &&
-			path.startsWith(serverDirectory + sep) &&
+			// Why a build and not the server directory: the entry names the client build, such as
+			// `new URL("../client/", import.meta.url)`, and the server directory can hold it.
+			builds.some((build) => path.startsWith(build + sep)) &&
 			// Why relative: the build itself can be in a `node_modules`.
 			!relative(serverDirectory, path).split(sep).includes("node_modules");
 		const opaquePackages = owner == null ? inside : [owner];
