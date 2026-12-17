@@ -301,6 +301,16 @@ describe("brotliStream", () => {
 		expect(output.equals(brotliCompressSync(atLimit, { params: brotliParams }))).toBe(true);
 	});
 
+	it("sends the bytes of one brotli call for a page whose output is longer than one output buffer", async () => {
+		// Why random bytes: brotli cannot compress them, so the output is longer than the body.
+		const body = seededBytes(8 * 1024, 7);
+
+		const output = await bytes(brotliStream(queued(body)));
+
+		expect(output.byteLength).toBeGreaterThan(body.byteLength);
+		expect(output.equals(brotliCompressSync(body, { params: brotliParams }))).toBe(true);
+	});
+
 	it("sends brotli bytes that decode to the body, for an empty, a one-chunk, and a streamed body", async () => {
 		const bodies = [[], [page], [page, encoder.encode("tail"), page]];
 

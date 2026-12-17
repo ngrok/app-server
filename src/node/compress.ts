@@ -171,6 +171,16 @@ const BROTLI_HOLD_BYTES = 2 ** BROTLI_WINDOW_BITS;
  */
 const BROTLI_SYNC_MAX_BYTES = 8 * 1024;
 
+/**
+ * The size of the output buffer of the synchronous brotli call. Why not the
+ * default of 16 KiB: Node.js allocates the buffer for each call, and a buffer
+ * of 4,096 bytes or more gets its own memory outside the V8 heap. A smaller
+ * one is a part of the buffer pool of Node.js. The output of a body up to
+ * {@link BROTLI_SYNC_MAX_BYTES} of HTML fits in one buffer, and a longer
+ * output takes one more.
+ */
+const BROTLI_SYNC_CHUNK_BYTES = 4032;
+
 function brotliParams(windowBits: number): Record<number, number> {
 	return {
 		[constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
@@ -662,7 +672,8 @@ const BROTLI: Codec = {
 	empty: brotliCompressSync(new Uint8Array(), { params: BROTLI_PARAMS }),
 	once: brotliOnce,
 	onceMaxBytes: BROTLI_HOLD_BYTES,
-	sync: (value) => brotliCompressSync(value, { params: BROTLI_PARAMS }),
+	sync: (value) =>
+		brotliCompressSync(value, { params: BROTLI_PARAMS, chunkSize: BROTLI_SYNC_CHUNK_BYTES }),
 	syncMaxBytes: BROTLI_SYNC_MAX_BYTES,
 	createLarge: () =>
 		createBrotliCompress({
