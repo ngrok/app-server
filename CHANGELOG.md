@@ -1,5 +1,147 @@
 # @ngrok/app-server
 
+## 0.7.0
+
+### Minor Changes
+
+- [#131](https://github.com/ngrok/app-server/pull/131) [`931ea31`](https://github.com/ngrok/app-server/commit/931ea318357b3b240821f180db420482f180ca7e) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - **Breaking:** `app-server start` no longer runs the post middlewares of Vite plugins, the functions that their `configureServer` hooks return. A request that Vite's own middlewares pass on goes to the next stage of the pipeline, so the framework adapter answers each page, as in production. Before, a plugin middleware such as the default handler of `@vitejs/plugin-rsc` answered the page first: the page got a CSP header with a nonce, but its scripts had no nonce, so the browser blocked each one. The page also had no access log line and skipped the stages after `assets()`. A middleware that a plugin adds in the `configureServer` hook itself still runs. Fixes [#96](https://github.com/ngrok/app-server/issues/96).
+
+- [#138](https://github.com/ngrok/app-server/pull/138) [`88b552a`](https://github.com/ngrok/app-server/commit/88b552ae0c924d9dfb2109443de2f89aec7ed038) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Require Node 26.15.1 or later. Node 26.15.1 fixes CVE-2026-143945, a critical vulnerability in `JSON.parse()`. An app on an earlier Node 26 release must move to 26.15.1 or later.
+  
+  Before: `"engines": { "node": "^26.15.0" }`. After: `"engines": { "node": "^26.15.1" }`.
+
+- [#114](https://github.com/ngrok/app-server/pull/114) [`5748d15`](https://github.com/ngrok/app-server/commit/5748d1571870ed8b4b6b9f4581735dd960d2ec99) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - The `errors()` sink now gets each error that a framework adapter reports when the adapter reports it, also on an answer that is not a 5xx and after the answer starts. A framework adapter gives each error to `reportFrameworkError` on the Hono context, which the plugin sets before the later stages run. The React Router adapter still reports an error only when React Router answers with a 5xx, because React Router also gives `handleError` an error that answers a 4xx. A `filter` that throws on a framework error no longer calls the app's `onError`: the framework's answer stays, and the log gets one `unhandled error` line.
+  
+  This removes `frameworkErrors` from `AppServerEnv`. An adapter that added to it calls the new callback, and does not call it for an answer to the client, such as a 404.
+  
+  Before:
+  
+  ```ts
+  context.set("frameworkErrors", [...(context.get("frameworkErrors") ?? []), error]);
+  ```
+  
+  After:
+  
+  ```ts
+  context.get("reportFrameworkError")?.(error);
+  ```
+
+- [#133](https://github.com/ngrok/app-server/pull/133) [`fe0a2b9`](https://github.com/ngrok/app-server/commit/fe0a2b91a92008b5501d09db97e065d1863d8b26) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Build each server environment, not only `ssr`, so a Vite build with React Server Components runs with no install and deploys whole. Fixes [#97](https://github.com/ngrok/app-server/issues/97).
+  
+  - `FrameworkBuild` takes `serverEnvironment`, the Vite environment that runs the server entry, `ssr` by default. It can be a function of the resolved config, so one adapter can serve an app with `rsc` and one without. `app-server start` imports the entry through that environment's runner, and the build writes `app-server.js` into its build.
+  - **Breaking:** the build sets `resolve.noExternal: true` in each environment with `consumer: "server"`, such as `rsc`, and copies the external packages of each one into one `node_modules` in their shared parent directory, such as `dist` for `dist/rsc` and `dist/ssr`. Before, only `ssr` got either. An app with one server environment gets the same layout as before. Server builds with no shared parent below the Vite root stop the build with an error, and so does an ES module check that now covers each server build.
+  - `HostOutput` has `serverDirectory`, that shared parent. `vercel()` copies it into the function, so the function holds the `rsc` build too.
+
+### Patch Changes
+
+- [#118](https://github.com/ngrok/app-server/pull/118) [`38d1d58`](https://github.com/ngrok/app-server/commit/38d1d585a9eed91aeab22e7fc6c6165b481df226) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - `assets()` now passes a data request of the framework to the next stage when no file has its path and the path has no file extension. Before, each missing path under the assets directory got the plain 404. So a framework whose data URL is the page's path with a suffix segment, such as ebi's `/assets/_ebi` for a page at `/assets`, got the 404 for that page's data, and the page loaded as a document on each navigation. A missing path with a file extension still gets the plain 404 with `Cache-Control: no-store`, also when the framework takes it as a data request, as React Router takes each `.data` path.
+
+- [#134](https://github.com/ngrok/app-server/pull/134) [`874a5bf`](https://github.com/ngrok/app-server/commit/874a5bff7d6e0bc97353065847fe915dcb9bc8f9) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - On a host with one CPU, `streamingCompress` now gives the synchronous brotli call an output buffer of 4,032 bytes from the buffer pool of Node.js. Before, Node.js allocated 16 KiB outside the V8 heap for each call, and V8 ran a full garbage collection more often. The brotli bytes of each response do not change.
+
+- [#123](https://github.com/ngrok/app-server/pull/123) [`5b52818`](https://github.com/ngrok/app-server/commit/5b5281896fec787b6a3b364c48ff6850e0bcc667) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Keep lazy response bodies unread when `streamingCompress` cannot use an encoding that the client accepts.
+
+- [#120](https://github.com/ngrok/app-server/pull/120) [`1d1030c`](https://github.com/ngrok/app-server/commit/1d1030c2d16d5b0b19db3a87854c6407b1fe63cb) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Use one fewer promise per plugin stage. The server still waits for each plugin and handles errors at the stage that threw.
+
+- [#128](https://github.com/ngrok/app-server/pull/128) [`31b1dac`](https://github.com/ngrok/app-server/commit/31b1dac0d80039e52b293151bd67729ae40fd190) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - A plugin can now add HTML to the head of each HTML document, and read the mode of the server in a request.
+  
+  - `documentHead` on a plugin returns HTML, such as a `<script>` or a `<meta>` tag, and the server puts it directly before `</head>`. The server owns the rules for the changed bytes: it removes the `Content-Length` of the document, a prerendered page keeps an ETag that has the HTML, and a rendered document loses its ETag. Before, a plugin needed its own search for `</head>` and its own copy of these rules.
+  - `context.get("mode")` is `"development"` under `app-server start`, and `"production"` in each other case. Before, a plugin had to keep the mode from its `setup`.
+  
+  `runtimeEnv` now adds its values with `documentHead`. Its documents do not change. A prerendered page that does not get the values, because a stage after `runtimeEnv` compresses it, no longer has an ETag. A static file that is not HTML no longer has the public values in its ETag, because the file does not get them. The plugin no longer has a `middleware` of its own, so give the plugin to `createServer`, such as with the `env` option of `defaultPlugins()`.
+  
+  To migrate a plugin: a plugin of an app that works today works after the update. To make a plugin smaller, change these two patterns.
+  
+  A plugin that keeps the mode from `setup` reads it from the context. It then needs no factory function and no state:
+  
+  ```ts
+  // Before
+  function devTools(): Plugin {
+  	let isDevelopment = false;
+  	return {
+  		name: "dev-tools",
+  		setup: (info) => {
+  			isDevelopment = info.mode === "development";
+  		},
+  		middleware: async (context, next) => {
+  			if (isDevelopment) {
+  				context.get("logger").info("dev tools on");
+  			}
+  			await next();
+  		},
+  	};
+  }
+  
+  // After
+  const devTools: Plugin = {
+  	name: "dev-tools",
+  	middleware: async (context, next) => {
+  		if (context.get("mode") === "development") {
+  			context.get("logger").info("dev tools on");
+  		}
+  		await next();
+  	},
+  };
+  ```
+  
+  Keep `setup` for a value that only it gives, such as `files` or `devServer`.
+  
+  A plugin that changes the head of a document in its middleware returns the HTML from `documentHead`. Remove `rewritesHtml`, the search for `</head>`, the new `Response`, and the header hook that deletes `Content-Length`:
+  
+  ```ts
+  // Before
+  const tools: Plugin = {
+  	name: "tools",
+  	middleware: async (context, next) => {
+  		context.set("rewritesHtml", true);
+  		await next();
+  		// The plugin's own code: find `</head>` in the body, make a new response, and delete `Content-Length`.
+  	},
+  };
+  
+  // After
+  const tools: Plugin = {
+  	name: "tools",
+  	documentHead: ({ context }) =>
+  		context.get("mode") === "development" ? `<meta name="tools" content="on">` : undefined,
+  };
+  ```
+  
+  One result changes with this move: a prerendered page keeps its ETag and its 304. With `rewritesHtml`, it has none.
+  
+  A plugin that changes other bytes of a page, such as its body, keeps `rewritesHtml`.
+
+- [#122](https://github.com/ngrok/app-server/pull/122) [`fdd1ee0`](https://github.com/ngrok/app-server/commit/fdd1ee024cb6c6274b12dae257371e9cb4493405) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Read `X-Forwarded-For` from the right and stop at `trustedProxyHops`. Empty entries still do not count. If the header has fewer addresses than trusted hops, the server still uses the leftmost address.
+
+- [#116](https://github.com/ngrok/app-server/pull/116) [`ddbe574`](https://github.com/ngrok/app-server/commit/ddbe574be93b8950e58434ed7b86ff03f8070910) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - `requestContext()`, `cspNonce()`, `logger()`, `shutdownSignal()`, and `appFetch()` now read the request from each copy of the package in one process. A Vite RSC app can load two copies, such as one in its `ssr` bundle and one in its `rsc` bundle. Before, in the copy that did not run the request, `requestContext()` and `cspNonce()` gave `undefined`, `logger()` and `shutdownSignal()` gave their values for outside a request, and `appFetch()` threw. So a server component got no nonce and no request ID. Each copy lists its request stores under a key on `globalThis`. The key has a version, so two versions of the package whose scopes differ keep their own lists.
+  
+  A request that starts in the request of another app in the same process, such as through that app's `fetch`, now reads its own request. Before, with two hosts in one copy, it read the request of the app whose host came first. On a host with no request storage, such a request now reads no request, as that host does elsewhere.
+  
+  Outside a request, each copy still has its own `shutdownSignal()` and its own default `logger()`.
+
+- [#126](https://github.com/ngrok/app-server/pull/126) [`ae8512f`](https://github.com/ngrok/app-server/commit/ae8512fdd3c410222d7e22ebc4e9c1726ecb8d5e) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - The build writes the compile cache of Node.js for the server build, into `.compile-cache` next to the server entry, and the entry reads it. A start of the server then compiles no module that is in the cache. For the React Router fixture, the server listens about 20 ms sooner, in about 97 ms and not about 117 ms, and the cache adds 433 KB to a server build of 1.8 MB.
+  
+  What changes in the build: a new Node.js process compiles each `.js` and `.mjs` file of the server build, outside `node_modules`. It runs none of them, so no code of the app runs in the build. When the process writes no cache, the build warns and goes on. `appServer({ compileCache: false })` skips the step.
+  
+  The vercel host writes no cache by default, because the cache adds about 44% to the compressed size of a function and no deploy showed yet that a function reads it. `appServer({ compileCache: true })` turns it on there.
+  
+  The cache is for the Node.js version, the CPU architecture, and the V8 flags of the build. A server with another one, a cache from another build, a build with no cache, Bun, and Deno compile each module as before, with no error.
+
+- [#121](https://github.com/ngrok/app-server/pull/121) [`86e1c5d`](https://github.com/ngrok/app-server/commit/86e1c5d5643f7644c427ee1e6490b5b7c49825ae) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - Skip the header snapshot when no header hook runs. On Node.js, the listener reads the final headers once in this case. With hooks, the listener still picks up changes from a wrapper of `fetch`.
+
+- [#115](https://github.com/ngrok/app-server/pull/115) [`887d147`](https://github.com/ngrok/app-server/commit/887d1470f7144d8bd41375a75bd55c00e03e7bc2) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - `app-server start` starts to load the server entry when the server listens. Before, the first request started the load, so the first page after a start waited for the whole import: about 44 ms on an ebi app, as measured in [#101](https://github.com/ngrok/app-server/issues/101). Now the first request waits only for the part of the import that still runs.
+  
+  What changes at startup: the module-level code of the server entry, and of `server.ts`, now runs when the server listens, not at the first request. A stop signal before the first request aborts `shutdownSignal()` and runs each `onShutdown` hook of that app. An entry that fails to load does not stop the server. The first request loads again each module that failed and each module in an import cycle with one, and reports an entry that still fails. A package that Vite leaves external, and that throws when it loads, stays failed until a restart, because Node.js keeps that failure.
+
+- [#124](https://github.com/ngrok/app-server/pull/124) [`420f247`](https://github.com/ngrok/app-server/commit/420f24797f7e9b5c4d22b2681afda0c02c6c30f7) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - On Node.js, a static file that the server keeps in memory goes to the socket from that memory. Before, each request copied the bytes of the file, put the copy in a stream, and the listener read the stream back. Now the listener writes the kept bytes, with no copy and no read. A stage that reads or changes the body still gets its own copy, and so does each other runtime.
+  
+  On the React Router fixture, one request for a 68 KB brotli asset takes 183 µs, down from 212 µs, and one for a 233 KB asset with no encoding takes 288 µs, down from 312 µs. A prerendered page of 1.3 KB runs 2.2% fewer instructions.
+
+- [#127](https://github.com/ngrok/app-server/pull/127) [`6ba7393`](https://github.com/ngrok/app-server/commit/6ba73935ed264e88460519f8ba24ea2496e7f64f) Thanks [@cody-dot-js](https://github.com/cody-dot-js)! - When the process has one CPU, `streamingCompress()` on the node host compresses a small page in one synchronous zlib call: a body that ends with its first chunk, up to 12 KiB for gzip and 8 KiB for brotli. For brotli, that also covers a body of more chunks that ends while the stream holds its start. Before, each such body went to a thread of the libuv pool, which has no CPU of its own there, and its output came back in a later turn of the event loop. With 64 open connections on one CPU, a rendered page of 6 KB has a median response time of 63 ms to 68 ms, against 70 ms to 73 ms. The bytes of the response do not change.
+  
+  The host reads the CPU count at its start from `os.availableParallelism()`. On Node.js 26.15, Bun 1.4.5, and Deno 2.9.9, that count follows the CPU set of the process and the CPU limit of its container, and a limit under 2 CPUs counts as one. Bun 1.3.0 gives the CPUs of the machine, so the host there compresses as before. A process with 2 or more CPUs compresses as before, because the synchronous call cost a busy server with 2 CPUs 11% to 13% of its pages each second.
+  
+  What changes for an app on one CPU: the call blocks the event loop for up to about 0.1 ms for each such page. A longer body, and a body that waits for its next chunk, compress as before.
+
 ## 0.6.0
 
 ### Minor Changes
