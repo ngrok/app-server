@@ -38,6 +38,7 @@
   "exclude": [
     "test/fixtures/client-errors",
     "test/fixtures/react-router",
+    "test/fixtures/react-router-rsc",
     "test/fixtures/tanstack-start"
   ]
 }

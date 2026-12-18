@@ -42,6 +42,10 @@
       "types": "./dist/react-router.d.ts",
       "import": "./dist/react-router.js"
     },
+    "./react-router/rsc": {
+      "types": "./dist/react-router-rsc.d.ts",
+      "import": "./dist/react-router-rsc.js"
+    },
     "./react-router/vite": {
       "types": "./dist/react-router-vite.d.ts",
       "import": "./dist/react-router-vite.js"
@@ -102,6 +106,7 @@
     "@tanstack/react-start": "1.170.1",
     "@types/node": "26.6.11",
     "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-rsc": "0.5.41",
     "happy-dom": "21.0.4",
     "hono": "4.13.24",
     "oxfmt": "0.82.0",
@@ -111,6 +116,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router": "8.5.3",
+    "react-server-dom-webpack": "19.3.1",
     "tsdown": "0.23.9",
     "typescript": "7.0.2",
     "vite": "8.4.2",

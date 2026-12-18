@@ -5,3 +5,12 @@
  * two must agree.
  */
 export const CONTENT_TYPES: Readonly<Record<string, string>> = { ".data": "text/x-script" };
+
+/**
+ * The content types of the files of React Router RSC Framework Mode that
+ * `mime` does not know: the Flight payload that its prerender pass writes
+ * next to each page, such as `about.rsc`.
+ */
+export const RSC_CONTENT_TYPES: Readonly<Record<string, string>> = {
+	".rsc": "text/x-component",
+};

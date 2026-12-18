@@ -60,7 +60,7 @@ export function environmentOptions(
 
 /** What {@link serverEntrySource} needs. */
 type EntrySource = {
-	framework: Pick<FrameworkBuild, "serverModule" | "runtimeModule" | "runtimeOptions">;
+	framework: Pick<FrameworkBuild, "runtimeModule" | "runtimeOptions"> & { serverModule: string };
 	host: Pick<HostBuild, "runtimeModule">;
 	/** The absolute path of the app module, else `undefined` for the default app. */
 	appModule: string | undefined;
