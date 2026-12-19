@@ -153,6 +153,7 @@ export async function start(): Promise<void> {
 
 	for (const signal of ["SIGTERM", "SIGINT"] as const) {
 		process.once(signal, () => {
+			const exit = deferExit();
 			const pluginsStopped = apps.stopAll();
 			httpServer.closeAllConnections();
 			const httpClosed = new Promise<void>((resolve) => {
@@ -168,9 +169,38 @@ export async function start(): Promise<void> {
 				});
 				process.exitCode = 1;
 			});
-			void Promise.all([pluginsStopped, httpClosed, viteClosed]).finally(exitAfterFlush);
+			void Promise.all([pluginsStopped, httpClosed, viteClosed]).finally(() => {
+				exit();
+				exitAfterFlush();
+			});
 		});
 	}
+}
+
+/**
+ * Makes each call to `process.exit()` wait until the shutdown of `start`
+ * ends, and sets the exit code to 0 unless something set one. Returns the
+ * function that puts `process.exit` back.
+ *
+ * Why: a Vite dev server that a plugin makes, such as the config loader of
+ * React Router's typegen, is not in middleware mode, so Vite gives it its
+ * own SIGTERM listener. That listener sets `process.exitCode` to 143 and
+ * calls `process.exit()` when its server closes, which is before the drain
+ * of `start` and the `onShutdown` of the app end.
+ */
+function deferExit(): () => void {
+	const exit = process.exit.bind(process);
+	// Why `??=`: Vite sets the code with `??=` too, so a stop that `start` asked for exits with 0.
+	process.exitCode ??= 0;
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the stub returns, and the shutdown exits later.
+	process.exit = ((code?: number | string | null) => {
+		if (code != null) {
+			process.exitCode = code;
+		}
+	}) as typeof process.exit;
+	return () => {
+		process.exit = exit;
+	};
 }
 
 /**

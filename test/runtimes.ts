@@ -634,6 +634,35 @@ async function checkStartEntryAtListen(): Promise<void> {
 }
 
 /**
+ * `app-server start` of the React Router app exits with 0 on SIGTERM, as an orchestrator stops it.
+ * Why this app: React Router's typegen makes a Vite server of its own, and Vite gives that server
+ * a SIGTERM listener that exits the process with 143 before the shutdown of `start` ends.
+ */
+async function checkStartSigterm(): Promise<void> {
+	// Why a free port and no URL line: the fixture's `logLevel` hides the URL that `start` prints.
+	const held = await holdPort();
+	await close(held.server);
+	const { child, url } = startServer("node", [cliPath, "start", "--port", String(held.port)], {
+		cwd: reactRouterDirectory,
+		env: { HOST: "127.0.0.1" },
+	});
+	// Why: no URL line comes, so the promise rejects when the server exits.
+	url.catch(() => {});
+	try {
+		const page = new URL("/", `http://127.0.0.1:${held.port}`);
+		await waitFor(
+			async () => (await fetch(page).catch(() => undefined))?.ok === true,
+			"`start` answers",
+		);
+		assert.match(await (await fetch(page)).text(), /React Router home/u);
+		await stopCleanly(child, "`start` of the React Router app on SIGTERM");
+		process.stdout.write("ok node start stops on SIGTERM\n");
+	} finally {
+		child.kill("SIGKILL");
+	}
+}
+
+/**
  * The source of a script that imports the module at the URL `module`. It then writes each module
  * specifier that the process resolved, with `import` or `require`, as one log line.
  */
@@ -1098,6 +1127,7 @@ for (const runtime of selected.length > 0 ? selected : Object.keys(commands)) {
 		await checkStart();
 		await checkStartHttpsOff();
 		await checkStartEntryAtListen();
+		await checkStartSigterm();
 		await checkLoadedModules();
 	}
 	await checkReactRouter(runtime);
